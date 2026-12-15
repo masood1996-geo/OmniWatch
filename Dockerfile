@@ -25,7 +25,9 @@ RUN mkdir -p src/bin \
     && cargo build --release --locked \
     && rm -rf src
 COPY omniwatch-server/src ./src
-RUN cargo build --release --locked --bin omniwatch-server
+RUN touch src/lib.rs src/main.rs \
+    && rm -f target/release/omniwatch-server target/release/deps/libomniwatch_server* target/release/deps/omniwatch_server* \
+    && cargo build --release --locked --bin omniwatch-server
 
 # 3) Minimal runtime.
 FROM debian:bookworm-slim AS runtime
