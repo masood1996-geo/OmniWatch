@@ -56,6 +56,7 @@ export default function OmniWatchDashboard() {
   const [liveTracks, setLiveTracks] = useState<LiveTrack[]>([]);
   const [liveStatus, setLiveStatus] = useState<{ aircraft: LiveClassStatus; vessels: LiveClassStatus } | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(0);
 
   const loadEvents = useCallback(async () => {
     try {
@@ -65,6 +66,7 @@ export default function OmniWatchDashboard() {
       setLastUpdate(data.timestamp);
       setSweepDurationMs(data.sweepDurationMs || 0);
       if (data.refreshIntervalMs) setRefreshIntervalMs(data.refreshIntervalMs);
+      setNowMs(Date.now());
       setError(null);
     } catch (err) {
       setError(`Could not reach the OmniWatch API: ${(err as Error).message}`);
@@ -88,16 +90,21 @@ export default function OmniWatchDashboard() {
   }, []);
 
   useEffect(() => {
-    void loadEvents();
-    void loadHealth();
-    void loadLive();
+    const initial = setTimeout(() => {
+      void loadEvents();
+      void loadHealth();
+      void loadLive();
+    }, 0);
     const eventPoll = setInterval(() => void loadEvents(), 60000);
     const healthPoll = setInterval(() => void loadHealth(), 120000);
     const livePoll = setInterval(() => void loadLive(), 15000);
+    const clockTick = setInterval(() => setNowMs(Date.now()), 30000);
     return () => {
+      clearTimeout(initial);
       clearInterval(eventPoll);
       clearInterval(healthPoll);
       clearInterval(livePoll);
+      clearInterval(clockTick);
     };
   }, [loadEvents, loadHealth, loadLive]);
 
@@ -156,14 +163,14 @@ export default function OmniWatchDashboard() {
       if (filters.hideNonLive && cls && cls !== 'live' && cls !== 'delayed') return false;
       if (filters.severity && ev.severity !== filters.severity) return false;
       if (filters.source && ev.source !== filters.source) return false;
-      if (filters.timeRange) {
+      if (filters.timeRange && nowMs > 0) {
         const windows: Record<string, number> = { hour: 3600000, day: 86400000, week: 604800000 };
         const ms = windows[filters.timeRange];
-        if (ms && Date.now() - new Date(ev.sourceTimestamp || ev.timestamp).getTime() > ms) return false;
+        if (ms && nowMs - new Date(ev.sourceTimestamp || ev.timestamp).getTime() > ms) return false;
       }
       return true;
     });
-  }, [events, enabledLayers, filters]);
+  }, [events, enabledLayers, filters, nowMs]);
 
   const feedEvents = useMemo(() => {
     return [...visibleEvents]
@@ -177,7 +184,7 @@ export default function OmniWatchDashboard() {
     ? visibleEvents.filter(e => e.title.toLowerCase().includes(searchQuery.toLowerCase()) || e.source.toLowerCase().includes(searchQuery.toLowerCase()))
     : [];
 
-  const stale = Boolean(lastUpdate) && Date.now() - new Date(lastUpdate).getTime() > refreshIntervalMs * 2.5;
+  const stale = Boolean(lastUpdate) && nowMs > 0 && nowMs - new Date(lastUpdate).getTime() > refreshIntervalMs * 2.5;
   const disabledCount = health?.disabledSources ?? 0;
   const errorCount = health?.errorSources ?? 0;
   const sourceHealth = health?.sourceHealth ?? [];

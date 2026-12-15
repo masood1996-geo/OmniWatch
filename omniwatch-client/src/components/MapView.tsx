@@ -11,8 +11,32 @@ import { hasCoordinates, severityColor } from '../lib/format';
 import type { LiveTrack, OmniEvent, Severity } from '../lib/types';
 
 const DARK_MATTER = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
-const VOYAGER = 'https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json';
+const SATELLITE_STYLE = {
+  version: 8 as const,
+  sources: {
+    'esri-world-imagery': {
+      type: 'raster' as const,
+      tiles: [
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      ],
+      tileSize: 256,
+      attribution: 'Tiles &copy; Esri &mdash; Esri, Maxar, Earthstar Geographics',
+      maxzoom: 18,
+    },
+  },
+  layers: [
+    {
+      id: 'esri-world-imagery-layer',
+      type: 'raster' as const,
+      source: 'esri-world-imagery',
+    },
+  ],
+};
 const MARKER_CAP = 400;
+
+function clampMercatorLat(lat: number): number {
+  return Math.max(-85, Math.min(85, lat));
+}
 
 const SEVERITY_ORDER: Record<Severity, number> = { critical: 3, major: 2, moderate: 1, minor: 0 };
 
@@ -149,7 +173,7 @@ export function MapView({ events, liveTracks, showAircraft, showVessels, selecte
     try {
       const currentZoom = typeof mapRef.current.getZoom === 'function' ? mapRef.current.getZoom() : 4;
       mapRef.current.flyTo({
-        center: [selected.coordinates!.longitude, selected.coordinates!.latitude],
+        center: [selected.coordinates!.longitude, clampMercatorLat(selected.coordinates!.latitude)],
         zoom: Math.max(4, currentZoom),
         duration: 900,
       });
@@ -158,7 +182,7 @@ export function MapView({ events, liveTracks, showAircraft, showVessels, selecte
     }
   }, [selected, focusToken]);
 
-  const mapStyle = visualMode === 'satellite' ? VOYAGER : DARK_MATTER;
+  const mapStyle = visualMode === 'satellite' ? SATELLITE_STYLE : DARK_MATTER;
   const filterClass = visualMode === 'flir' || visualMode === 'nvg' || visualMode === 'crt' ? `map-style-${visualMode}` : '';
 
   return (
@@ -175,7 +199,7 @@ export function MapView({ events, liveTracks, showAircraft, showVessels, selecte
           <Marker
             key={`marker-${event.id}`}
             longitude={event.coordinates!.longitude}
-            latitude={event.coordinates!.latitude}
+            latitude={clampMercatorLat(event.coordinates!.latitude)}
             anchor="center"
             onClick={e => { e.originalEvent.stopPropagation(); onSelect(event); }}
           >
@@ -186,7 +210,7 @@ export function MapView({ events, liveTracks, showAircraft, showVessels, selecte
         ))}
 
         {showAircraft && liveTracks.filter(t => t.type === 'aircraft').map(track => (
-          <Marker key={`live-${track.id}`} longitude={track.lon} latitude={track.lat} anchor="center"
+          <Marker key={`live-${track.id}`} longitude={track.lon} latitude={clampMercatorLat(track.lat)} anchor="center"
             onClick={e => {
               e.originalEvent.stopPropagation();
               onSelect({
@@ -205,7 +229,7 @@ export function MapView({ events, liveTracks, showAircraft, showVessels, selecte
         ))}
 
         {showVessels && liveTracks.filter(t => t.type === 'vessel').map(track => (
-          <Marker key={`live-${track.id}`} longitude={track.lon} latitude={track.lat} anchor="center"
+          <Marker key={`live-${track.id}`} longitude={track.lon} latitude={clampMercatorLat(track.lat)} anchor="center"
             onClick={e => {
               e.originalEvent.stopPropagation();
               onSelect({
@@ -226,10 +250,11 @@ export function MapView({ events, liveTracks, showAircraft, showVessels, selecte
         {selected && hasCoordinates(selected) && (
           <Popup
             longitude={selected.coordinates!.longitude}
-            latitude={selected.coordinates!.latitude}
+            latitude={clampMercatorLat(selected.coordinates!.latitude)}
             anchor="top"
             onClose={() => onSelect(null)}
             closeOnClick={false}
+            focusAfterOpen={false}
             maxWidth="360px"
           >
             <PopupBoundary onDismiss={() => onSelect(null)}>
@@ -238,7 +263,24 @@ export function MapView({ events, liveTracks, showAircraft, showVessels, selecte
           </Popup>
         )}
       </Map>
-      <div style={{ position: 'absolute', top: '56px', right: '12px', zIndex: 5, fontSize: '9px', color: '#555', fontFamily: 'monospace', textAlign: 'right' }}>
+      {selected && !hasCoordinates(selected) && (
+        <div className="ow-detail-float">
+          <div style={{ position: 'relative' }}>
+            <button
+              type="button"
+              aria-label="Close event details"
+              onClick={() => onSelect(null)}
+              style={{ position: 'absolute', top: '8px', right: '8px', zIndex: 10, background: 'transparent', border: 'none', color: '#888', fontSize: '18px', cursor: 'pointer', padding: '2px 6px' }}
+            >
+              ×
+            </button>
+            <PopupBoundary onDismiss={() => onSelect(null)}>
+              <EventPopupContent event={selected} />
+            </PopupBoundary>
+          </div>
+        </div>
+      )}
+      <div style={{ position: 'absolute', top: '92px', right: '304px', zIndex: 5, fontSize: '9px', color: '#777', fontFamily: 'monospace', textAlign: 'right', pointerEvents: 'none', textShadow: '0 1px 3px #000' }}>
         {plotted.length} mapped / {events.length} filtered events
         {events.length - plotted.length > 0 && <div>{events.length - plotted.length} without map location (see feed)</div>}
       </div>
