@@ -23,22 +23,48 @@ days.
 
 - Secrets live in environment variables. `.env` files are gitignored and excluded from the
   Hugging Face publisher by a preflight check (`python publish_hf.py --check`).
-- Expensive endpoints are rate limited per IP (stricter for `POST /api/chat`).
-- `POST /api/sweep`, alert-rule writes, and API-key administration require `ADMIN_API_KEY`
-  when it is set; in production they are locked when it is not set.
-- Unknown `/api/*` routes return JSON 404 instead of the SPA shell.
+- Upstream API keys passed in query strings never appear in error messages exposed through
+  `/api/health` or logs: the Rust HTTP helpers report only the host (`without_url`).
+- Expensive endpoints are rate limited per IP/key (stricter for `POST /api/chat`). Admin
+  endpoints share a per-IP bucket, and invalid API-key attempts are charged to the caller's IP.
+- `POST /api/sweep`, alert-rule writes, API-key administration and client-error listing require
+  `ADMIN_API_KEY` when it is set; in production they are locked when it is not set. Issued API
+  keys with the `admin` scope are also accepted.
+- `REQUIRE_API_KEY=true` protects public reads **and** the SSE stream. Because `EventSource`
+  cannot set headers, `/api/stream` also accepts `?api_key=ow_...` (avoid URL logs at proxies;
+  prefer a same-origin deployment).
+- Unknown `/api/*` routes return JSON 404 instead of the SPA shell; malformed JSON and body
+  limits return JSON errors, not HTML stack pages.
 - Security headers (nosniff, frame-deny, referrer-policy, permissions-policy, and a CSP in
-  production) are applied to all responses.
+  production) are applied to all responses; API data is `Cache-Control: no-store`. Optional
+  HSTS with `HSTS=true` in production.
 - CORS is configurable; the default is `*` in development and deny-remote in production.
-- API keys are stored as SHA-256 hashes and compared with timing-safe comparison.
+- API keys are stored as SHA-256 hashes. Admin-key comparison is constant-time. Issued scopes
+  (`read`/`admin`) are enforced; unknown scope names are rejected at issuance.
+- Client error reports strip control characters, truncate fields, log stacks only at debug
+  level, and are capped in memory. They are readable only with admin credentials.
+- Alert delivery failures are recorded and retried with exponential backoff instead of being
+  permanently skipped.
 - LLM input treats event titles as untrusted content and instructs the model not to follow
-  instructions inside them. Prompts are still model input; treat chat output as untrusted.
+  instructions inside them. Correlation prompts carry a compact field projection and may only
+  escalate ids that were actual candidates. Prompts are still model input; treat chat output
+  as untrusted.
+- Graceful shutdown cancels SSE streams, stops AIS websockets, and checkpoints the SQLite WAL.
 
 ## Known limitations
 
 - No user accounts or multi-tenancy in this version; the API is protected only by optional
   API keys and an admin key.
-- Alert deliveries are best-effort; no retry queue beyond the persisted dedupe state.
-- Third-party endpoints and IP-blocking behavior (OpenSky on clouds, Reddit, ReliefWeb 403,
+- Rate limiting, SSE replay rings, sweep caches and live-tracking state are per process. A
+  multi-replica deployment does not share them (and alert delivery can duplicate across
+  replicas).
+- The production CSP still allows inline scripts/styles because the Next.js static export
+  needs them; tighten this with a nonce/hash pass if you serve a custom client build.
+- LLM correlation and chat are optional; when `REQUIRE_API_KEY` is off, the chat endpoint is
+  rate limited but not authenticated. Set `REQUIRE_API_KEY=true` and/or `CHAT_ENABLED=false`
+  for a public instance that should not offer free LLM inference.
+- Third-party endpoints and IP-blocking behavior (OpenSky on clouds, Reddit, ReliefWeb 410/403,
   Overpass timeouts) can change without notice; the UI reports per-source health instead of
   hiding failures.
+- This document reflects the v3.0.0 Rust server. Historical v2 findings are in
+  `docs/AUDIT.md` and `docs/RUST_CONVERSION.md`.

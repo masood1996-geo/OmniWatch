@@ -24,7 +24,7 @@ SPACE_ID = "masood1996/omniwatch"
 SPACE_DIR = Path(__file__).parent
 
 IGNORE_DIRS = {
-    ".git", "node_modules", ".next", "out", "dist", "__pycache__", "runs", "data",
+    ".git", "node_modules", ".next", "out", "dist", "target", "__pycache__", "runs", "data",
     ".venv", "venv", ".pytest_cache", ".mypy_cache", ".turbo",
 }
 IGNORE_FILE_PATTERNS = [
@@ -55,7 +55,7 @@ def walk_upload_candidates(root: Path):
 
 SECRET_SCAN_EXTENSIONS = {
     ".ts", ".tsx", ".js", ".jsx", ".py", ".json", ".yml", ".yaml",
-    ".sh", ".toml", ".ini", ".cfg", ".env", ".env.local",
+    ".sh", ".toml", ".ini", ".cfg", ".env", ".env.local", ".rs",
 }
 SECRET_ASSIGNMENT = re.compile(
     r"(API_KEY|API_TOKEN|API_SECRET|ACCESS_TOKEN|SECRET_KEY|WEBHOOK_URL|PASSWORD)"
@@ -103,6 +103,7 @@ def build_ignore_patterns(excluded_env_files):
         ".next", ".next/**", "**/.next", "**/.next/**",
         "out", "out/**", "**/out", "**/out/**",
         "dist", "dist/**", "**/dist", "**/dist/**",
+        "target", "target/**", "**/target", "**/target/**",
         "__pycache__", "__pycache__/**", "**/__pycache__", "**/__pycache__/**",
         "runs", "runs/**", "**/runs", "**/runs/**",
         "data", "data/**", "**/data", "**/data/**",
@@ -122,12 +123,12 @@ def build_deletion_patterns(excluded_env_files):
         ".next/**", "**/.next/**",
         "out/**", "**/out/**",
         "dist/**", "**/dist/**",
+        "target/**", "**/target/**",
         "__pycache__/**", "**/__pycache__/**",
         "runs/**", "**/runs/**",
         "data/**", "**/data/**",
         "*.db", "**/*.db", "*.db-wal", "*.db-shm",
         "*.log", "**/*.log",
-        "omniwatch-server/.env.template",
         "**/.env",
     ]
     patterns.extend(excluded_env_files)

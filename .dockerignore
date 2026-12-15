@@ -18,6 +18,10 @@ dist
 dist/**
 **/dist
 **/dist/**
+target
+target/**
+**/target
+**/target/**
 data
 data/**
 **/data

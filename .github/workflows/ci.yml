@@ -7,32 +7,25 @@ on:
     branches: [master]
 
 jobs:
-  build-and-test:
+  client:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
-
-      - name: Install (workspaces)
+      - name: Install client workspace
         run: npm ci
-
       - name: Typecheck
         run: npm run typecheck
-
       - name: Lint
         run: npm run lint
-
-      - name: Tests
-        run: npm test
-
-      - name: Build
-        run: npm run build
-
+      - name: Client tests
+        run: npm run test:client
+      - name: Build static dashboard
+        run: npm run build --workspace omniwatch-client
       - name: Verify no hardcoded localhost API base
         run: |
           if grep -rn "localhost:4100" omniwatch-client/src; then
@@ -40,12 +33,42 @@ jobs:
             exit 1
           fi
 
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: omniwatch-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: omniwatch-server
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy (deny warnings)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Release build
+        run: cargo build --release --locked
+
+  integrity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Secret preflight (publish_hf)
+        run: python publish_hf.py --check
       - name: Verify no fabricated data paths
         run: |
-          if grep -rn "Math.random" omniwatch-server/src/clients; then
-            echo "Math.random found in data clients"
+          if grep -rn "Math.random" omniwatch-client/src omniwatch-server/src; then
+            echo "Math.random found in application code"
             exit 1
           fi
-
-      - name: Secret preflight (publish_hf)
-        run: python3 publish_hf.py --check

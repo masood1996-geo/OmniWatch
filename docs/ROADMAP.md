@@ -1,5 +1,13 @@
 # Roadmap
 
+## Done in v3 (2026-12-15)
+
+- Rust rewrite of the API server (Axum/Tokio/rusqlite), 49 adapters ported, one static
+  binary, updated Dockerfile/CI/scripts; 71 Rust tests (54 unit + 17 HTTP integration).
+- SSE replay ring (Last-Event-ID), scoped API-key enforcement, alert retry with backoff,
+  error/secret hygiene, graceful shutdown with WAL checkpoint, bounded AIS cache.
+- Full audit, fixes and migration notes: `docs/RUST_CONVERSION.md`.
+
 ## Done in v2 (2026-09-27)
 
 - Provenance model (`fetchClass`, fetched vs event time, provider/license/attribution,
@@ -19,7 +27,6 @@
 ## 30 days
 
 - Entity resolution across sources (same quake/fire reported by multiple adapters).
-- SSE replay buffer (short ring) so reconnects do not need a full refetch.
 - Clustering/marker virtualization for >300 points (measure before/after).
 - Paid-feed adapter stubs (Kpler, MarineTraffic, ADS-B Exchange) behind env keys.
 - Uptime/status page recipe; opt-in anonymous instance telemetry endpoint.

@@ -1,9 +1,12 @@
 openapi: 3.1.0
 info:
   title: OmniWatch API
-  version: 2.0.0
+  version: 3.0.0
   description: |
     Provenance-tracked OSINT situational awareness API.
+
+    Server implementation: Rust/Axum (v3). The HTTP contract is compatible with the
+    Next.js dashboard; see docs/RUST_CONVERSION.md for the audit and changes.
 
     Every event carries a `provenance` object with `fetchClass` (live/delayed/static/
     simulated/disabled), `fetchedAt`, `sourceTimestamp`, `provider`, `license`,
@@ -11,8 +14,11 @@ info:
     sources are reported via `/api/health` and `/api/adapters` instead of fake data.
 
     Authentication is optional by default (rate limited by IP). If API keys have been
-    issued, send one as `Authorization: Bearer ow_...` to get a per-key bucket. Administrative
-    endpoints require `X-Admin-Key: <ADMIN_API_KEY>` (or a Bearer token equal to it).
+    issued, send one as `Authorization: Bearer ow_...` to get a per-key bucket and enforce
+    its scope. With REQUIRE_API_KEY=true, reads and the SSE stream require a key; the stream
+    also accepts ?api_key=ow_... because EventSource cannot set headers. Administrative
+    endpoints require `X-Admin-Key: <ADMIN_API_KEY>` (or a Bearer token equal to it), or an
+    issued API key with the `admin` scope. Invalid keys return JSON 401 and are rate limited.
   license:
     name: AGPL-3.0-only
     url: https://www.gnu.org/licenses/agpl-3.0.html
@@ -95,7 +101,9 @@ paths:
               schema:
                 type: object
                 properties:
+                  success: { type: boolean }
                   status: { type: string, enum: [starting, operational] }
+                  uptime: { type: number }
                   lastSweep: { type: [string, "null"], format: date-time }
                   totalSignals: { type: integer }
                   totalSources: { type: integer }
@@ -105,6 +113,10 @@ paths:
                   sourceHealth:
                     type: array
                     items: { $ref: "#/components/schemas/SourceHealth" }
+                  sseClients: { type: integer }
+                  memory: { type: object, properties: { rss: { type: integer } } }
+                  runtime: { type: string, enum: [rust] }
+                  version: { type: string }
   /api/delta:
     get:
       tags: [Public data]
@@ -131,6 +143,17 @@ paths:
     get:
       tags: [Public data]
       summary: Server-Sent Events stream (sweep_complete frames, event ids, keepalive)
+      description: |
+        Frames carry monotonic ids. Send `Last-Event-ID` to replay missed frames from the
+        bounded (200-frame) ring; the first frame is
+        `{"type":"connected","replay":bool,"replayed":n}`. Keepalive comments are sent every
+        15s. At most MAX_SSE_CLIENTS connections are allowed.
+      parameters:
+        - { name: Last-Event-ID, in: header, schema: { type: string } }
+        - name: api_key
+          in: query
+          schema: { type: string }
+          description: Only needed when REQUIRE_API_KEY=true (EventSource cannot set headers)
       responses:
         "200":
           description: text/event-stream
@@ -339,7 +362,7 @@ components:
     bearerApiKey:
       type: http
       scheme: bearer
-      description: "Issued key: ow_... (per-key rate limit bucket)"
+      description: "Issued key: ow_... (per-key rate limit bucket; scopes read/admin are enforced)"
     adminKey:
       type: apiKey
       in: header
@@ -375,6 +398,7 @@ components:
         confidence: { type: number, minimum: 0, maximum: 1 }
         verifiedAsOf: { type: [string, "null"] }
         statusNote: { type: string }
+        timestampBasis: { type: string, enum: [source, fetch] }
     OmniEvent:
       type: object
       required: [id, source, title, severity, timestamp, eventType, metadata]

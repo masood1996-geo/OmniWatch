@@ -1,5 +1,10 @@
 # OmniWatch Audit — v2 productization
 
+> **Historical (v2 TypeScript server).** The server was rewritten in Rust for v3.0.0; see
+> [`docs/RUST_CONVERSION.md`](RUST_CONVERSION.md) for the new audit, fixes and migration
+> notes. Findings below describe the TypeScript code base at the time and remain for
+> traceability.
+
 Date: 2026-09-27
 Branch: `productize/v2` (based on `master` @ `8da269d`)
 Method: static code reading + live HTTP status checks (no values of secrets printed).

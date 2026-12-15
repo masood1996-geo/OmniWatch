@@ -18,6 +18,13 @@ export function Ticker({ events, criticalCount, lastUpdate, sweepDurationMs, sse
   const items = [
     ...events.filter(e => e.severity === 'critical' || e.severity === 'major').slice(0, 20),
   ];
+  // Deterministic UTC label so SSR/static prerender and browser hydration agree
+  // (no setState-in-effect and no timezone mismatch).
+  const stamp = process.env.NEXT_PUBLIC_BUILD_TIME;
+  const parsed = stamp ? new Date(stamp) : null;
+  const buildLabel = parsed && !Number.isNaN(parsed.getTime())
+    ? `${parsed.toISOString().slice(11, 19)} UTC`
+    : '';
   return (
     <div className="ow-ticker">
       <div style={{ background: '#ef4444', color: '#fff', padding: '3px 10px', fontSize: '10px', fontWeight: 700, borderRadius: '4px', zIndex: 31, marginRight: '12px', flexShrink: 0, display: 'flex', alignItems: 'center', gap: '5px', letterSpacing: '1px' }}>
@@ -37,6 +44,12 @@ export function Ticker({ events, criticalCount, lastUpdate, sweepDurationMs, sse
       <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: '12px', marginLeft: '12px' }}>
         <span style={{ fontSize: '10px', color: '#444', fontFamily: 'monospace' }}>
           SWEEP: {lastUpdate ? new Date(lastUpdate).toLocaleTimeString() : '...'} | {(sweepDurationMs / 1000).toFixed(1)}s
+        </span>
+        <span
+          title={process.env.NEXT_PUBLIC_BUILD_TIME || 'unknown build'}
+          style={{ fontSize: '9px', color: '#333', fontFamily: 'monospace' }}
+        >
+          BUILD {buildLabel || '—'}
         </span>
         <a href={sourceUrl} target="_blank" rel="noreferrer" style={{ fontSize: '9px', color: '#3b82f6', textDecoration: 'none' }} title="AGPL-3.0: source code for this network service">
           SOURCE

@@ -1,0 +1,58 @@
+[package]
+name = "omniwatch-server"
+version = "3.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "OmniWatch API server (Rust): provenance-tracked OSINT sweep pipeline with history, alerts, SSE and live tracking"
+repository = "https://github.com/masood1996-geo/OmniWatch"
+rust-version = "1.89"
+default-run = "omniwatch-server"
+
+[lib]
+name = "omniwatch_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "omniwatch-server"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["macros"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+csv = "1"
+dotenvy = "0.15"
+futures-util = "0.3"
+hex = "0.4"
+http-body-util = "0.1"
+lettre = { version = "0.11", default-features = false, features = ["builder", "pool", "smtp-transport", "tokio1", "tokio1-rustls-tls"] }
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sgp4 = "2.4"
+sha1 = "0.10"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+tokio-util = "0.7"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["compression-gzip", "cors", "fs", "limit", "set-header", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+urlencoding = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

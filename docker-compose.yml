@@ -10,7 +10,7 @@ services:
     ports:
       - "7860:7860"
     environment:
-      NODE_ENV: production
+      OMNIWATCH_ENV: production
       PORT: "7860"
       HISTORY_DB_PATH: /app/server/data/omniwatch.db
       HISTORY_RETENTION_DAYS: "30"
@@ -21,7 +21,7 @@ services:
       - omniwatch-data:/app/server/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7860/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7860/api/health"]
       interval: 30s
       timeout: 10s
       start_period: 120s

@@ -39,6 +39,43 @@ function EventIcon({ event, size }: { event: OmniEvent; size: number }) {
   }
 }
 
+function formatLocation(coords: OmniEvent['coordinates']): string {
+  if (!coords || !Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude)) return 'not geolocated';
+  return `${coords.latitude.toFixed(4)}, ${coords.longitude.toFixed(4)}`;
+}
+
+class PopupBoundary extends React.Component<{ children: React.ReactNode; onDismiss: () => void }, { failed: boolean }> {
+  constructor(props: { children: React.ReactNode; onDismiss: () => void }) {
+    super(props);
+    this.state = { failed: false };
+  }
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error): void {
+    console.error('[Popup] detail render failed:', error.message);
+  }
+
+  render(): React.ReactNode {
+    if (this.state.failed) {
+      return (
+        <div style={{ background: '#111', color: '#fca5a5', padding: '12px', borderRadius: '8px', border: '1px solid rgba(239,68,68,0.4)', fontSize: '11px', maxWidth: '280px' }}>
+          Could not render this event&apos;s details.
+          <button
+            onClick={() => { this.setState({ failed: false }); this.props.onDismiss(); }}
+            style={{ marginLeft: '8px', background: 'transparent', border: '1px solid #666', color: '#ccc', borderRadius: '4px', fontSize: '10px', cursor: 'pointer' }}
+          >
+            Close
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function EventPopupContent({ event }: { event: OmniEvent }) {
   const meta = Object.entries(event.metadata || {}).filter(([k]) => k !== 'alertDispatched').slice(0, 8);
   return (
@@ -53,7 +90,7 @@ export function EventPopupContent({ event }: { event: OmniEvent }) {
         </div>
       </div>
       <div style={{ fontSize: '11px', color: '#888', display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '10px' }}>
-        <Row label="LOCATION" value={event.coordinates ? `${event.coordinates.latitude.toFixed(4)}, ${event.coordinates.longitude.toFixed(4)}` : 'not geolocated'} />
+        <Row label="LOCATION" value={formatLocation(event.coordinates)} />
         <Row label="EVENT TIME" value={event.sourceTimestamp ? new Date(event.sourceTimestamp).toLocaleString() : 'not provided'} />
         {meta.map(([key, val]) => (
           <Row key={key} label={key.toUpperCase()} value={String(val)} />
@@ -108,8 +145,16 @@ export function MapView({ events, liveTracks, showAircraft, showVessels, selecte
   }, [events]);
 
   useEffect(() => {
-    if (selected?.coordinates && mapRef.current) {
-      mapRef.current.flyTo({ center: [selected.coordinates.longitude, selected.coordinates.latitude], zoom: Math.max(4, mapRef.current.getZoom()), duration: 900 });
+    if (!selected || !hasCoordinates(selected) || !mapRef.current) return;
+    try {
+      const currentZoom = typeof mapRef.current.getZoom === 'function' ? mapRef.current.getZoom() : 4;
+      mapRef.current.flyTo({
+        center: [selected.coordinates!.longitude, selected.coordinates!.latitude],
+        zoom: Math.max(4, currentZoom),
+        duration: 900,
+      });
+    } catch (err) {
+      console.warn('[Map] flyTo failed for', selected.id, (err as Error).message);
     }
   }, [selected, focusToken]);
 
@@ -187,7 +232,9 @@ export function MapView({ events, liveTracks, showAircraft, showVessels, selecte
             closeOnClick={false}
             maxWidth="360px"
           >
-            <EventPopupContent event={selected} />
+            <PopupBoundary onDismiss={() => onSelect(null)}>
+              <EventPopupContent event={selected} />
+            </PopupBoundary>
           </Popup>
         )}
       </Map>

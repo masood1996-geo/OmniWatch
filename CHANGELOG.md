@@ -1,5 +1,55 @@
 # Changelog
 
+## 3.0.0 — 2026-12-15
+
+### Rust rewrite of the API server
+
+- Replaced the TypeScript/Express server with a Rust/Axum + Tokio crate
+  (`omniwatch-server/Cargo.toml`): same HTTP/SSE contract, same SQLite schema. The Next.js
+  dashboard is unchanged and served from the same binary.
+- Ported all 49 adapters (grouped as natural, transport, strategic, economics, society),
+  SGP4 satellite propagation (`sgp4`), OAuth token caches (OpenSky, Reddit, ACLED), AISStream
+  websocket (`tokio-tungstenite`), Ollama chat/correlation over HTTP, SMTP via `lettre`,
+  SQLite via `rusqlite` (bundled, WAL).
+- Removed the TypeScript server sources, workspace entry and lockfile entries. Root
+  `package.json` scripts now build/run/test both the client and the Rust server; `npm run
+  sources` is a Rust CLI (`--live` runs a sweep).
+- New Dockerfile: Node static export → Rust release build → Debian slim runtime, non-root,
+  curl healthcheck. CI now runs rustfmt, clippy `-D warnings`, `cargo test` and a release
+  build alongside the client checks.
+
+### Fixed in the rewrite (full detail in `docs/RUST_CONVERSION.md`)
+
+- Security: API-key scopes are enforced; admin-scoped issued keys work; SSE respects
+  `REQUIRE_API_KEY`; secret-bearing URLs are stripped from error messages; admin and
+  invalid-key attempts are rate limited; client error logs are sanitized; all API errors are
+  JSON; API responses are no-store; request ids and HSTS option.
+- Alerts: failed deliveries now retry with backoff (new `attempts`/`next_retry_at` columns,
+  auto-migrated); rules are validated (bbox/keywords/channels); previously any delivery row
+  was treated as delivered, silently losing alerts.
+- Data: FRED critical severity branches fixed; adapters propagate errors instead of
+  reporting healthy zero counts; `null` coords no longer become 0; timestamps are parsed
+  safely; OpenSky requires a bbox and honours anonymous mode; adapters read injected config
+  instead of `process.env`.
+- Engine: concurrent sweeps are serialized (no stale success); per-adapter timeouts cancel
+  work; LLM correlation backs off for 5 minutes after failures and only escalates known
+  candidate ids from a compact projection; provenance gains `timestampBasis`.
+- Live tracking: AIS position cache is bounded/pruned, heading 511 normalised, failed
+  OpenSky refreshes no longer storm on every poll.
+- SSE: real 200-frame replay ring with monotonic ids (`Last-Event-ID`), client cap guard;
+  shutdown cancels streams and checkpoints the WAL.
+- Config numbers are clamped; API-key last-used writes are throttled.
+
+### API notes
+
+- Additive: `/api/health` adds `success`, `runtime`, `version`, `memory.rss`; SSE `connected`
+  carries `replay`/`replayed`; events carry `provenance.timestampBasis`.
+- Stricter validation: invalid event filters, alert rules, scope names and API ids return
+  JSON 400; malformed Bearer tokens return 401; unknown query filters are no longer silently
+  ignored.
+- New optional env vars: `OMNIWATCH_ENV`, `ADAPTER_TIMEOUT_MS`, `LLM_CORRELATION_ENABLED`,
+  `CHAT_ENABLED`, `HSTS`, `KIWISDR_URL`, `CLIENT_DIR`, `RUST_LOG`.
+
 ## 2.0.0 — 2026-09-27
 
 ### Integrity (breaking changes to the event contract)
