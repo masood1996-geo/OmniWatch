@@ -245,7 +245,7 @@ impl Config {
                     ollama_model.clone()
                 }
             });
-        let llm_max_tokens = number(get("LLM_MAX_TOKENS"), 512, 64, 2048) as u32;
+        let llm_max_tokens = number(get("LLM_MAX_TOKENS"), 1024, 64, 4096) as u32;
 
         Self {
             env_name,

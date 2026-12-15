@@ -307,6 +307,15 @@ pub async fn security_headers(
     }
     if path.starts_with("/api/") && !path.ends_with("/stream") {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    } else if path.starts_with("/_next/static/") {
+        // Content-hashed build assets never change for a given URL.
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    } else if !path.starts_with("/api/") && !headers.contains_key(header::CACHE_CONTROL) {
+        // HTML shell / RSC payloads must revalidate so new deploys load new chunks.
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     }
     res
 }

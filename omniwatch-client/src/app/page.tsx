@@ -179,21 +179,28 @@ export default function OmniWatchDashboard() {
       if (sDiff !== 0) return sDiff;
       return new Date(b.sourceTimestamp || b.timestamp).getTime() - new Date(a.sourceTimestamp || a.timestamp).getTime();
     });
-    // Round-robin by source (max 4 per source in primary slots) so no single
-    // high-volume feed like DeepState or PeeringDB drowns out other intelligence.
-    const primary: OmniEvent[] = [];
-    const overflow: OmniEvent[] = [];
-    const perSource = new Map<string, number>();
+    // True round-robin across sources (each source's queue is severity/recency
+    // sorted) so no single high-volume feed like DeepState drowns out the rest.
+    const queues = new Map<string, OmniEvent[]>();
     for (const ev of sorted) {
-      const n = perSource.get(ev.source) ?? 0;
-      if (n < 4) {
-        perSource.set(ev.source, n + 1);
-        primary.push(ev);
-      } else {
-        overflow.push(ev);
-      }
+      const q = queues.get(ev.source);
+      if (q) q.push(ev);
+      else queues.set(ev.source, [ev]);
     }
-    return [...primary, ...overflow].slice(0, 80);
+    const lanes = [...queues.values()];
+    const out: OmniEvent[] = [];
+    for (let round = 0; out.length < 80; round++) {
+      let added = false;
+      for (const lane of lanes) {
+        if (round < lane.length) {
+          out.push(lane[round]);
+          added = true;
+          if (out.length >= 80) break;
+        }
+      }
+      if (!added) break;
+    }
+    return out;
   }, [visibleEvents]);
 
   const liveAircraftCount = useMemo(

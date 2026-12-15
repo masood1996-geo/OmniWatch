@@ -170,11 +170,17 @@ pub async fn deepstate(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
             .and_then(Value::as_str)
             .unwrap_or("Frontline sector");
         let label = clean_deepstate_label(raw_title);
+        // Many DeepState polygons share the same generic label; append the sector
+        // position so each feed row is distinguishable.
+        let title = format!(
+            "Ukraine Frontline: {label} ({:.2}°N, {:.2}°E)",
+            coordinates.latitude, coordinates.longitude
+        );
         events.push(
             OmniEvent::new(
                 format!("deepstate-{id}"),
                 "deepstate",
-                format!("Ukraine Frontline: {label}"),
+                title,
                 Severity::Major,
                 "conflict",
             )

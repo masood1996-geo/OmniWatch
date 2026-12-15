@@ -748,6 +748,11 @@ pub async fn reliefweb(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         15_000,
     )
     .await?;
+    if !xml.contains("<item") {
+        // ReliefWeb's edge intermittently answers with an empty anti-bot challenge
+        // (HTTP 202, no body). Report it honestly instead of a silent "ok, 0 items".
+        bail!("ReliefWeb RSS returned no items (upstream anti-bot challenge); retrying next sweep");
+    }
     let mut events = Vec::new();
     for item in parse_rss_items(&xml, 15) {
         let coords = country_from_title(&item.title).and_then(|(lon, lat)| valid_coord(lon, lat));
