@@ -356,28 +356,230 @@ pub async fn cloudflare_radar(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>>
 
 fn country_centroid(code: &str) -> Option<(f64, f64)> {
     Some(match code {
-        "US" => (-98.58, 39.83),
-        "CN" => (104.19, 35.86),
-        "RU" => (105.32, 61.52),
-        "IN" => (78.96, 20.59),
-        "BR" => (-51.93, -14.24),
-        "IR" => (53.69, 32.43),
-        "PK" => (69.35, 30.38),
-        "NG" => (8.68, 9.08),
-        "BD" => (90.36, 23.68),
-        "MX" => (-102.55, 23.63),
-        "EG" => (30.80, 26.82),
-        "TR" => (35.24, 38.96),
-        "UA" => (31.17, 48.38),
-        "SY" => (38.99, 34.80),
-        "IQ" => (43.68, 33.22),
-        "SD" => (30.22, 12.86),
-        "MM" => (95.96, 21.91),
         "AF" => (67.71, 33.94),
-        "VE" => (-66.59, 6.42),
+        "AL" => (20.17, 41.15),
+        "DZ" => (1.66, 28.03),
+        "AO" => (17.87, -11.20),
+        "AR" => (-63.62, -38.42),
+        "AM" => (45.04, 40.07),
+        "AU" => (133.78, -25.27),
+        "AT" => (14.55, 47.52),
+        "AZ" => (47.58, 40.14),
+        "BH" => (50.56, 26.07),
+        "BD" => (90.36, 23.68),
+        "BY" => (27.95, 53.71),
+        "BE" => (4.47, 50.50),
+        "BZ" => (-88.50, 17.19),
+        "BJ" => (2.32, 9.31),
+        "BT" => (90.43, 27.51),
+        "BO" => (-63.59, -16.29),
+        "BA" => (17.68, 43.92),
+        "BW" => (24.68, -22.33),
+        "BR" => (-51.93, -14.24),
+        "BN" => (114.73, 4.54),
+        "BG" => (25.49, 42.73),
+        "BF" => (-1.56, 12.24),
+        "BI" => (29.92, -3.37),
+        "KH" => (104.99, 12.57),
+        "CM" => (12.35, 7.37),
+        "CA" => (-106.35, 56.13),
+        "CF" => (20.94, 6.61),
+        "TD" => (18.73, 15.45),
+        "CL" => (-71.54, -35.68),
+        "CN" => (104.19, 35.86),
+        "CO" => (-74.30, 4.57),
+        "CG" => (15.83, -0.23),
+        "CD" => (21.76, -4.04),
+        "CR" => (-83.75, 9.75),
+        "CI" => (-5.55, 7.54),
+        "HR" => (15.20, 45.10),
         "CU" => (-77.78, 21.52),
+        "CY" => (33.43, 35.13),
+        "CZ" => (15.47, 49.82),
+        "DK" => (9.50, 56.26),
+        "DJ" => (42.59, 11.83),
+        "DO" => (-70.16, 18.74),
+        "EC" => (-78.18, -1.83),
+        "EG" => (30.80, 26.82),
+        "SV" => (-88.90, 13.79),
+        "GQ" => (10.27, 1.65),
+        "ER" => (39.78, 15.18),
+        "EE" => (25.01, 58.60),
+        "SZ" => (31.47, -26.52),
+        "ET" => (40.49, 9.15),
+        "FJ" => (179.41, -16.58),
+        "FI" => (25.75, 61.92),
+        "FR" => (2.21, 46.23),
+        "GA" => (11.61, -0.80),
+        "GM" => (-15.31, 13.44),
+        "GE" => (43.36, 42.32),
+        "DE" => (10.45, 51.17),
+        "GH" => (-1.02, 7.95),
+        "GR" => (21.82, 39.07),
+        "GT" => (-90.23, 15.78),
+        "GN" => (-9.70, 9.95),
+        "GW" => (-15.18, 11.80),
+        "GY" => (-58.93, 4.86),
+        "HT" => (-72.29, 18.97),
+        "HN" => (-86.24, 15.20),
+        "HK" => (114.17, 22.32),
+        "HU" => (19.50, 47.16),
+        "IS" => (-19.02, 64.96),
+        "IN" => (78.96, 20.59),
+        "ID" => (113.92, -0.79),
+        "IR" => (53.69, 32.43),
+        "IQ" => (43.68, 33.22),
+        "IE" => (-8.24, 53.41),
+        "IL" => (34.85, 31.05),
+        "IT" => (12.57, 41.87),
+        "JM" => (-77.30, 18.11),
+        "JP" => (138.25, 36.20),
+        "JO" => (36.24, 30.59),
+        "KZ" => (66.92, 48.02),
+        "KE" => (37.91, -0.02),
+        "KP" => (127.51, 40.34),
+        "KR" => (127.77, 35.91),
+        "KW" => (47.48, 29.31),
+        "KG" => (74.77, 41.20),
+        "LA" => (102.50, 19.86),
+        "LV" => (24.60, 56.88),
+        "LB" => (35.86, 33.85),
+        "LS" => (28.23, -29.61),
+        "LR" => (-9.43, 6.43),
+        "LY" => (17.23, 26.34),
+        "LT" => (23.88, 55.17),
+        "LU" => (6.13, 49.82),
+        "MG" => (46.87, -18.77),
+        "MW" => (34.30, -13.25),
+        "MY" => (101.98, 4.21),
+        "ML" => (-4.00, 17.57),
+        "MR" => (-10.94, 21.01),
+        "MU" => (57.55, -20.35),
+        "MX" => (-102.55, 23.63),
+        "MD" => (28.37, 47.41),
+        "MN" => (103.85, 46.86),
+        "ME" => (19.37, 42.71),
+        "MA" => (-7.09, 31.79),
+        "MZ" => (35.53, -18.67),
+        "MM" => (95.96, 21.91),
+        "NA" => (18.49, -22.96),
+        "NP" => (84.12, 28.39),
+        "NL" => (5.29, 52.13),
+        "NZ" => (174.89, -40.90),
+        "NI" => (-85.21, 12.87),
+        "NE" => (8.08, 17.61),
+        "NG" => (8.68, 9.08),
+        "MK" => (21.75, 41.61),
+        "NO" => (8.47, 60.47),
+        "OM" => (55.98, 21.47),
+        "PK" => (69.35, 30.38),
+        "PS" => (35.23, 31.95),
+        "PA" => (-80.78, 8.54),
+        "PG" => (143.96, -6.31),
+        "PY" => (-58.44, -23.44),
+        "PE" => (-75.02, -9.19),
+        "PH" => (121.77, 12.88),
+        "PL" => (19.15, 51.92),
+        "PT" => (-8.22, 39.40),
+        "PR" => (-66.59, 18.22),
+        "QA" => (51.18, 25.35),
+        "RO" => (24.97, 45.94),
+        "RU" => (105.32, 61.52),
+        "RW" => (29.87, -1.94),
+        "SA" => (45.08, 23.89),
+        "SN" => (-14.45, 14.50),
+        "RS" => (21.01, 44.02),
+        "SL" => (-11.78, 8.46),
+        "SG" => (103.82, 1.35),
+        "SK" => (19.70, 48.67),
+        "SI" => (15.00, 46.15),
+        "SO" => (46.20, 5.15),
+        "ZA" => (22.94, -30.56),
+        "SS" => (31.31, 6.88),
+        "ES" => (-3.75, 40.46),
+        "LK" => (80.77, 7.87),
+        "SD" => (30.22, 12.86),
+        "SR" => (-56.03, 3.92),
+        "SE" => (18.64, 60.13),
+        "CH" => (8.23, 46.82),
+        "SY" => (38.99, 34.80),
+        "TW" => (120.96, 23.70),
+        "TJ" => (71.28, 38.86),
+        "TZ" => (34.89, -6.37),
+        "TH" => (100.99, 15.87),
+        "TL" => (125.73, -8.87),
+        "TG" => (0.82, 8.62),
+        "TT" => (-61.22, 10.69),
+        "TN" => (9.54, 33.89),
+        "TR" => (35.24, 38.96),
+        "TM" => (59.56, 38.97),
+        "UG" => (32.29, 1.37),
+        "UA" => (31.17, 48.38),
+        "AE" => (53.85, 23.42),
+        "GB" => (-3.44, 55.38),
+        "US" => (-98.58, 39.83),
+        "UY" => (-55.77, -32.52),
+        "UZ" => (64.59, 41.38),
+        "VE" => (-66.59, 6.42),
+        "VN" => (108.28, 14.06),
+        "YE" => (48.52, 15.55),
+        "ZM" => (27.85, -13.13),
+        "ZW" => (29.15, -19.02),
         _ => return None,
     })
+}
+
+fn country_from_title(title: &str) -> Option<(f64, f64)> {
+    const NAMES: [(&str, &str); 42] = [
+        ("Sudan", "SD"),
+        ("South Sudan", "SS"),
+        ("Ukraine", "UA"),
+        ("Gaza", "PS"),
+        ("Palestine", "PS"),
+        ("Israel", "IL"),
+        ("Lebanon", "LB"),
+        ("Syria", "SY"),
+        ("Yemen", "YE"),
+        ("Afghanistan", "AF"),
+        ("Myanmar", "MM"),
+        ("Somalia", "SO"),
+        ("Ethiopia", "ET"),
+        ("Democratic Republic of the Congo", "CD"),
+        ("DRC", "CD"),
+        ("Haiti", "HT"),
+        ("Nigeria", "NG"),
+        ("Mali", "ML"),
+        ("Burkina Faso", "BF"),
+        ("Niger", "NE"),
+        ("Chad", "TD"),
+        ("Iraq", "IQ"),
+        ("Iran", "IR"),
+        ("Pakistan", "PK"),
+        ("Bangladesh", "BD"),
+        ("Philippines", "PH"),
+        ("Indonesia", "ID"),
+        ("Colombia", "CO"),
+        ("Venezuela", "VE"),
+        ("Mozambique", "MZ"),
+        ("Kenya", "KE"),
+        ("Uganda", "UG"),
+        ("Cameroon", "CM"),
+        ("Central African Republic", "CF"),
+        ("Libya", "LY"),
+        ("Egypt", "EG"),
+        ("Jordan", "JO"),
+        ("Turkey", "TR"),
+        ("Türkiye", "TR"),
+        ("India", "IN"),
+        ("China", "CN"),
+        ("Brazil", "BR"),
+    ];
+    for (name, code) in NAMES {
+        if title.contains(name) {
+            return country_centroid(code);
+        }
+    }
+    None
 }
 
 pub fn outage_score_to_severity(score: f64, duration_seconds: f64) -> Severity {
@@ -394,9 +596,9 @@ pub fn outage_score_to_severity(score: f64, duration_seconds: f64) -> Severity {
 
 pub async fn ioda(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
     let end = ctx.now.timestamp();
-    let start = end - 21_600;
+    let start_24h = end - 86_400;
     let url = format!(
-        "https://api.ioda.inetintel.cc.gatech.edu/v2/outages/events?from={start}&until={end}&limit=50"
+        "https://api.ioda.inetintel.cc.gatech.edu/v2/outages/events?entityType=country&from={start_24h}&until={end}&limit=40"
     );
     let data = get_json(&ctx, &url, &[("Accept", "application/json")], 20_000).await?;
     let mut events = Vec::new();
@@ -415,7 +617,10 @@ pub async fn ioda(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         let score = vnum(item, "score").unwrap_or(0.0);
         events.push(
             OmniEvent::new(
-                format!("ioda-{code}-{}", value_to_string(item.get("start").unwrap_or(&Value::Null))),
+                format!(
+                    "ioda-{code}-{}",
+                    value_to_string(item.get("start").unwrap_or(&Value::Null))
+                ),
                 "ioda",
                 format!(
                     "Internet outage: {} ({}, {} min)",
@@ -497,37 +702,69 @@ pub async fn who(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
 }
 
 pub async fn reliefweb(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
-    let data = get_json(
+    if !ctx.cfg.keys.reliefweb_appname.is_empty() {
+        let url = format!(
+            "https://api.reliefweb.int/v2/reports?appname={}&limit=15&sort[]=date:desc",
+            urlencoding::encode(&ctx.cfg.keys.reliefweb_appname)
+        );
+        if let Ok(data) = get_json(&ctx, &url, &[("Accept", "application/json")], 15_000).await {
+            let mut events = Vec::new();
+            for item in varr(&data, "data") {
+                let fields = item.get("fields").unwrap_or(&Value::Null);
+                let country = fields.get("primary_country");
+                let created = fields.get("date").and_then(|d| to_iso(d.get("created")));
+                let coordinates = country
+                    .and_then(|c| c.get("location"))
+                    .and_then(|l| coord_from_values(vnum(l, "lon"), vnum(l, "lat")));
+                let id = item.get("id").map(value_to_string).unwrap_or_default();
+                let title = truncate_chars(vstr(fields, "title").unwrap_or(""), 110);
+                events.push(
+                    OmniEvent::new(
+                        format!("reliefweb-{id}"),
+                        "reliefweb",
+                        title,
+                        Severity::Moderate,
+                        "humanitarian",
+                    )
+                    .coords(coordinates)
+                    .source_time_or_now(created, ctx.now)
+                    .meta(json!({
+                        "country": country.and_then(|c| c.get("name")),
+                        "source": fields.get("source").and_then(Value::as_array).and_then(|s| s.first()).and_then(|s| s.get("name")),
+                        "disaster": fields.get("disaster_type").and_then(Value::as_array).and_then(|s| s.first()).and_then(|s| s.get("name")),
+                    })),
+                );
+            }
+            if !events.is_empty() {
+                return Ok(events);
+            }
+        }
+    }
+    // Public keyless RSS fallback (ReliefWeb v1 retired 410; v2 requires an approved appname).
+    let xml = get_text(
         &ctx,
-        "https://api.reliefweb.int/v1/reports?appname=omniwatch&limit=10&sort[]=date:desc",
-        &[("Accept", "application/json")],
+        "https://reliefweb.int/updates/rss.xml",
+        &[("Accept", "application/rss+xml, application/xml")],
         15_000,
     )
     .await?;
     let mut events = Vec::new();
-    for item in varr(&data, "data") {
-        let fields = item.get("fields").unwrap_or(&Value::Null);
-        let country = fields.get("primary_country");
-        let created = fields.get("date").and_then(|d| to_iso(d.get("created")));
-        let coordinates = country
-            .and_then(|c| c.get("location"))
-            .and_then(|l| coord_from_values(vnum(l, "lon"), vnum(l, "lat")));
-        let id = item.get("id").map(value_to_string).unwrap_or_default();
-        let title = truncate_chars(vstr(fields, "title").unwrap_or(""), 100);
+    for item in parse_rss_items(&xml, 15) {
+        let coords = country_from_title(&item.title).and_then(|(lon, lat)| valid_coord(lon, lat));
         events.push(
             OmniEvent::new(
-                format!("reliefweb-{id}"),
+                format!("reliefweb-rss-{}", hash_id(&[&item.title, &item.link])),
                 "reliefweb",
-                format!("🆘 {title}"),
+                truncate_chars(&item.title, 120),
                 Severity::Moderate,
                 "humanitarian",
             )
-            .coords(coordinates)
-            .source_time_or_now(created, ctx.now)
+            .coords(coords)
+            .source_time_or_now(item.pub_date.clone(), ctx.now)
             .meta(json!({
-                "country": country.and_then(|c| c.get("name")),
-                "source": fields.get("source").and_then(Value::as_array).and_then(|s| s.first()).and_then(|s| s.get("name")),
-                "disaster": fields.get("disaster_type").and_then(Value::as_array).and_then(|s| s.first()).and_then(|s| s.get("name")),
+                "url": item.link,
+                "feed": "ReliefWeb Updates RSS (UN OCHA)",
+                "note": if coords.is_some() { "Marker at mentioned country centroid (approximate)" } else { "Headline report; no country centroid matched" },
             })),
         );
     }
@@ -627,7 +864,7 @@ pub async fn bluesky(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
 // RSS
 // ---------------------------------------------------------------------------
 
-const RSS_FEEDS: [(&str, &str, &str); 3] = [
+const RSS_FEEDS: [(&str, &str, &str); 5] = [
     (
         "bbc",
         "BBC World",
@@ -643,6 +880,8 @@ const RSS_FEEDS: [(&str, &str, &str); 3] = [
         "Al Jazeera",
         "https://www.aljazeera.com/xml/rss/all.xml",
     ),
+    ("dw", "DW World", "https://rss.dw.com/xml/rss-en-world"),
+    ("france24", "France 24", "https://www.france24.com/en/rss"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -727,7 +966,7 @@ pub fn parse_rss_items(xml: &str, limit: usize) -> Vec<RssItem> {
 pub fn is_conflict_headline(title: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r"(?i)war|attack|military|bomb|strike|troops|conflict|weapon|missile|terror|kill|dead|invasion|offensive|ceasefire")
+        Regex::new(r"(?i)war|attack|military|bomb|strike|troops|conflict|weapon|missile|terror|kill|dead|invasion|offensive|ceasefire|sanction|nuclear|cyber|quake|earthquake|storm|flood|wildfire|protest|coup|hostage|navy|airstrike|drone|border|crisis|evacuat|shipping|oil|tariff")
             .expect("regex")
     });
     re.is_match(title)
@@ -752,7 +991,7 @@ pub async fn rss(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
                     )
                     .await?;
                     let mut events = Vec::new();
-                    for item in parse_rss_items(&xml, 5) {
+                    for item in parse_rss_items(&xml, 20) {
                         if !is_conflict_headline(&item.title) {
                             continue;
                         }
@@ -760,7 +999,7 @@ pub async fn rss(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
                             OmniEvent::new(
                                 format!("rss-{}", hash_id(&[&id, &item.title, &item.link])),
                                 format!("rss({id})"),
-                                format!("📰 {}", item.title),
+                                item.title.clone(),
                                 Severity::Moderate,
                                 "news",
                             )
@@ -771,6 +1010,9 @@ pub async fn rss(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
                                 "note": "Headline only; no geolocation available from RSS",
                             })),
                         );
+                        if events.len() >= 8 {
+                            break;
+                        }
                     }
                     Ok(events)
                 }

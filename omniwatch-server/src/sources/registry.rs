@@ -90,7 +90,7 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
             natural::usgs
         ),
         adapter!(
-            AdapterMeta::new("nasa-eonet", "NASA EONET Wildfires", 1, FetchClass::Live)
+            AdapterMeta::new("nasa-eonet", "NASA EONET Hazards", 1, FetchClass::Live)
                 .provider("NASA EONET")
                 .license("Public domain (NASA)")
                 .attribution("NASA Earth Observatory Natural Event Tracker")
@@ -119,10 +119,10 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
             natural::firms
         ),
         adapter!(
-            AdapterMeta::new("volcanoes", "Volcanoes (GDACS)", 1, FetchClass::Live)
+            AdapterMeta::new("volcanoes", "Global Disasters (GDACS)", 1, FetchClass::Live)
                 .provider("GDACS (EC JRC) / Smithsonian GVP")
                 .license("GDACS open data (EC JRC)")
-                .attribution("GDACS and the Smithsonian Global Volcanism Program")
+                .attribution("GDACS Global Disaster Alert and Coordination System")
                 .confidence(0.85)
                 .refresh_ms(30 * MINUTE_MS),
             natural::volcanoes
@@ -204,13 +204,13 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
             strategic::deepstate
         ),
         adapter!(
-            AdapterMeta::new("mil-bases", "Military Bases (OSM)", 2, FetchClass::Live)
-                .provider("OpenStreetMap via Overpass API")
-                .license("ODbL 1.0 (OpenStreetMap)")
-                .attribution("OpenStreetMap contributors")
-                .confidence(0.7)
+            AdapterMeta::new("mil-bases", "Military Bases (OSM/Wikidata)", 2, FetchClass::Live)
+                .provider("OpenStreetMap / Wikidata (CC0)")
+                .license("ODbL 1.0 (OSM) / CC0 (Wikidata)")
+                .attribution("OpenStreetMap contributors / Wikidata")
+                .confidence(0.75)
                 .refresh_ms(6 * HOUR_MS)
-                .notes("Live OSM query sampled per region; not a complete global inventory"),
+                .notes("Live OSM query with Wikidata SPARQL fallback when Overpass is saturated"),
             strategic::military_bases
         ),
         adapter!(
@@ -345,7 +345,7 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
         adapter!(
             AdapterMeta::new(
                 "finnhub",
-                "VIX (Finnhub)",
+                "Markets & Defense ETFs (Finnhub)",
                 4,
                 if k.finnhub.is_empty() {
                     FetchClass::Disabled
@@ -359,7 +359,7 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
             .confidence(0.85)
             .refresh_ms(15 * MINUTE_MS)
             .requires(&["FINNHUB_API_KEY"])
-            .disabled_reason("FINNHUB_API_KEY not set; VIX signal disabled"),
+            .disabled_reason("FINNHUB_API_KEY not set; ETF/defense quotes disabled"),
             economics::finnhub_vix
         ),
         adapter!(
@@ -583,10 +583,10 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
             society::bluesky
         ),
         adapter!(
-            AdapterMeta::new("rss", "News Headlines (RSS)", 7, FetchClass::Live)
-                .provider("BBC World / The Guardian / Al Jazeera")
+            AdapterMeta::new("rss", "Global News Headlines (RSS)", 7, FetchClass::Live)
+                .provider("BBC / Guardian / Al Jazeera / DW / France 24")
                 .license("Per-feed terms (headlines and links only)")
-                .attribution("BBC, The Guardian, Al Jazeera")
+                .attribution("BBC, The Guardian, Al Jazeera, DW, France 24")
                 .confidence(0.6)
                 .refresh_ms(15 * MINUTE_MS)
                 .notes("No map marker: headlines are not geolocated"),

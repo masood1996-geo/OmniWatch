@@ -13,10 +13,23 @@ interface LayerPanelProps {
   onAllOn: () => void;
   onAllOff: () => void;
   events: OmniEvent[];
+  liveAircraftCount?: number;
+  liveVesselCount?: number;
   mobileOpen: boolean;
 }
 
-export function LayerPanel({ open, onToggle, enabledLayers, onToggleLayer, onAllOn, onAllOff, events, mobileOpen }: LayerPanelProps) {
+export function LayerPanel({
+  open,
+  onToggle,
+  enabledLayers,
+  onToggleLayer,
+  onAllOn,
+  onAllOff,
+  events,
+  liveAircraftCount = 0,
+  liveVesselCount = 0,
+  mobileOpen,
+}: LayerPanelProps) {
   return (
     <div className={`ow-left-panel${mobileOpen ? ' open' : ''}`} data-testid="layer-panel">
       <div
@@ -45,10 +58,16 @@ export function LayerPanel({ open, onToggle, enabledLayers, onToggleLayer, onAll
           {LAYER_DEFS.map(layer => {
             const Icon = layer.icon;
             const enabled = enabledLayers.has(layer.key);
-            const count = events.filter(e => {
+            const eventCount = events.filter(e => {
               if (layer.sources) return layer.sources.includes(e.source) && layer.types.includes(e.eventType);
               return layer.types.includes(e.eventType);
             }).length;
+            const count =
+              layer.key === 'flight'
+                ? Math.max(eventCount, liveAircraftCount)
+                : layer.key === 'maritime'
+                  ? Math.max(eventCount, liveVesselCount)
+                  : eventCount;
             return (
               <div key={layer.key} className="layer-toggle" onClick={() => onToggleLayer(layer.key)} style={{ opacity: enabled ? 1 : 0.4 }}>
                 <div style={{ width: '16px', height: '16px', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: enabled ? layer.color : 'transparent', border: `1px solid ${enabled ? layer.color : '#555'}` }}>

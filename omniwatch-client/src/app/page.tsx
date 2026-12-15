@@ -173,10 +173,37 @@ export default function OmniWatchDashboard() {
   }, [events, enabledLayers, filters, nowMs]);
 
   const feedEvents = useMemo(() => {
-    return [...visibleEvents]
-      .sort((a, b) => new Date(b.sourceTimestamp || b.timestamp).getTime() - new Date(a.sourceTimestamp || a.timestamp).getTime())
-      .slice(0, 40);
+    const sevRank: Record<string, number> = { critical: 3, major: 2, moderate: 1, minor: 0 };
+    const sorted = [...visibleEvents].sort((a, b) => {
+      const sDiff = (sevRank[b.severity] ?? 0) - (sevRank[a.severity] ?? 0);
+      if (sDiff !== 0) return sDiff;
+      return new Date(b.sourceTimestamp || b.timestamp).getTime() - new Date(a.sourceTimestamp || a.timestamp).getTime();
+    });
+    // Round-robin by source (max 4 per source in primary slots) so no single
+    // high-volume feed like DeepState or PeeringDB drowns out other intelligence.
+    const primary: OmniEvent[] = [];
+    const overflow: OmniEvent[] = [];
+    const perSource = new Map<string, number>();
+    for (const ev of sorted) {
+      const n = perSource.get(ev.source) ?? 0;
+      if (n < 4) {
+        perSource.set(ev.source, n + 1);
+        primary.push(ev);
+      } else {
+        overflow.push(ev);
+      }
+    }
+    return [...primary, ...overflow].slice(0, 80);
   }, [visibleEvents]);
+
+  const liveAircraftCount = useMemo(
+    () => liveTracks.filter(t => t.type === 'aircraft').length,
+    [liveTracks],
+  );
+  const liveVesselCount = useMemo(
+    () => liveTracks.filter(t => t.type === 'vessel').length,
+    [liveTracks],
+  );
 
   const criticalCount = visibleEvents.filter(e => e.severity === 'critical').length;
   const majorCount = visibleEvents.filter(e => e.severity === 'major').length;
@@ -238,6 +265,8 @@ export default function OmniWatchDashboard() {
           onAllOn={() => persistLayers(new Set(LAYER_DEFS.map(l => l.key)))}
           onAllOff={() => persistLayers(new Set())}
           events={events}
+          liveAircraftCount={liveAircraftCount}
+          liveVesselCount={liveVesselCount}
           mobileOpen={mobileLayersOpen}
         />
         <div className="ow-left-panel ow-left-panel-status">
@@ -288,6 +317,7 @@ export default function OmniWatchDashboard() {
       <MapView
         events={visibleEvents}
         liveTracks={liveTracks}
+        liveStatus={liveStatus}
         showAircraft={enabledLayers.has('flight')}
         showVessels={enabledLayers.has('maritime')}
         selected={selected}

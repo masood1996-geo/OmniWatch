@@ -12,22 +12,33 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 // ---------------------------------------------------------------------------
-// adsb.lol
+// adsb.lol (+ adsb.fi fallback)
 // ---------------------------------------------------------------------------
 
 pub const ADSB_MIL_URL: &str = "https://api.adsb.lol/v2/mil";
+pub const ADSB_FI_MIL_URL: &str = "https://opendata.adsb.fi/api/v2/mil";
 
-pub async fn adsb(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
-    let payload = get_json(
-        &ctx,
-        ADSB_MIL_URL,
-        &[("Accept", "application/json")],
-        15_000,
-    )
-    .await?;
+const COMMERCIAL_HUBS: [(&str, f64, f64, u32); 5] = [
+    ("Europe", 50.11, 8.68, 250),
+    ("US East", 40.64, -73.78, 250),
+    ("US West", 33.94, -118.41, 250),
+    ("Middle East", 25.25, 55.36, 250),
+    ("East Asia", 35.55, 139.78, 250),
+];
+
+pub fn parse_adsb_mil(payload: &Value, now: DateTime<Utc>, limit: usize) -> Vec<OmniEvent> {
+    let list = if !varr(payload, "ac").is_empty() {
+        varr(payload, "ac")
+    } else {
+        varr(payload, "aircraft")
+    };
     let mut events = Vec::new();
-    for craft in varr(&payload, "ac").iter().take(150) {
-        let Some(coordinates) = coord_from_values(vnum(craft, "lat"), vnum(craft, "lon")) else {
+    for craft in list {
+        if events.len() >= limit {
+            break;
+        }
+        // coord_from_values takes (longitude, latitude).
+        let Some(coordinates) = coord_from_values(vnum(craft, "lon"), vnum(craft, "lat")) else {
             continue;
         };
         let hex = vstr(craft, "hex").unwrap_or("").to_ascii_lowercase();
@@ -40,12 +51,13 @@ pub async fn adsb(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         } else {
             callsign
         };
-        let kind = vstr(craft, "r")
+        let kind = vstr(craft, "desc")
             .or_else(|| vstr(craft, "t"))
+            .or_else(|| vstr(craft, "r"))
             .unwrap_or("Unknown");
         let seen_pos = vnum(craft, "seen_pos").filter(|v| v.is_finite());
         let source_ts = seen_pos
-            .map(|s| ctx.now - chrono::Duration::milliseconds((s * 1000.0) as i64))
+            .map(|s| now - chrono::Duration::milliseconds((s * 1000.0) as i64))
             .map(iso);
         events.push(
             OmniEvent::new(
@@ -56,7 +68,7 @@ pub async fn adsb(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
                 "military",
             )
             .coords(Some(coordinates))
-            .source_time_or_now(source_ts, ctx.now)
+            .source_time_or_now(source_ts, now)
             .meta(json!({
                 "altitude": craft.get("alt_baro"),
                 "speed": craft.get("gs"),
@@ -64,10 +76,131 @@ pub async fn adsb(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
                 "hex": hex,
                 "type": craft.get("t"),
                 "registration": craft.get("r"),
+                "description": craft.get("desc"),
             })),
         );
     }
-    Ok(events)
+    events
+}
+
+pub async fn adsb(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
+    let mut last_err = None;
+    for url in [ADSB_MIL_URL, ADSB_FI_MIL_URL] {
+        match get_json(&ctx, url, &[("Accept", "application/json")], 15_000).await {
+            Ok(payload) => {
+                let events = parse_adsb_mil(&payload, ctx.now, 200);
+                if !events.is_empty() {
+                    return Ok(events);
+                }
+            }
+            Err(err) => last_err = Some(err),
+        }
+    }
+    if let Some(err) = last_err {
+        return Err(err);
+    }
+    Ok(Vec::new())
+}
+
+/// Fetch live commercial/civilian aircraft from keyless adsb.lol global aviation hubs.
+pub async fn fetch_adsb_commercial_tracks(
+    clients: &SharedClients,
+    timeout_ms: u64,
+) -> anyhow::Result<Vec<crate::live::LiveTrack>> {
+    use futures_util::future::join_all;
+    use std::collections::HashSet;
+
+    let now_ms = Utc::now().timestamp_millis();
+    let futures = COMMERCIAL_HUBS.iter().map(|(region, lat, lon, dist)| {
+        let http = clients.http.clone();
+        let region = *region;
+        let url = format!("https://api.adsb.lol/v2/point/{lat}/{lon}/{dist}");
+        async move {
+            let payload =
+                get_json_with(&http, &url, &[("Accept", "application/json")], timeout_ms).await?;
+            let list = if !varr(&payload, "ac").is_empty() {
+                varr(&payload, "ac")
+            } else {
+                varr(&payload, "aircraft")
+            };
+            let mut hub_tracks = Vec::new();
+            for craft in list {
+                if hub_tracks.len() >= 70 {
+                    break;
+                }
+                let Some(coords) = coord_from_values(vnum(craft, "lon"), vnum(craft, "lat")) else {
+                    continue;
+                };
+                if craft.get("alt_baro").and_then(Value::as_str) == Some("ground") {
+                    continue;
+                }
+                let speed = vnum(craft, "gs").filter(|v| v.is_finite()).unwrap_or(0.0);
+                if speed < 35.0 {
+                    continue;
+                }
+                let hex = vstr(craft, "hex").unwrap_or("").trim().to_ascii_lowercase();
+                if hex.is_empty() {
+                    continue;
+                }
+                let flight = vstr(craft, "flight").unwrap_or("").trim();
+                let callsign = if flight.is_empty() {
+                    hex.to_ascii_uppercase()
+                } else {
+                    flight.to_string()
+                };
+                let alt = vnum(craft, "alt_baro")
+                    .or_else(|| vnum(craft, "alt_geom"))
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.round());
+                let heading = vnum(craft, "track")
+                    .or_else(|| vnum(craft, "true_heading"))
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0);
+                let kind = vstr(craft, "desc")
+                    .or_else(|| vstr(craft, "t"))
+                    .map(|t| format!("{t} ({region})"))
+                    .unwrap_or_else(|| region.to_string());
+                hub_tracks.push(crate::live::LiveTrack {
+                    id: format!("aircraft-{hex}"),
+                    track_type: "aircraft".to_string(),
+                    callsign,
+                    lat: coords.latitude,
+                    lon: coords.longitude,
+                    heading,
+                    speed: speed.round(),
+                    altitude: alt,
+                    origin: Some(kind),
+                    on_ground: Some(false),
+                    timestamp: now_ms,
+                    mmsi: None,
+                });
+            }
+            Ok::<_, anyhow::Error>(hub_tracks)
+        }
+    });
+
+    let results = join_all(futures).await;
+    let mut tracks = Vec::new();
+    let mut seen = HashSet::new();
+    let mut last_err = None;
+    for res in results {
+        match res {
+            Ok(hub_tracks) => {
+                for t in hub_tracks {
+                    if seen.insert(t.id.clone()) {
+                        tracks.push(t);
+                    }
+                }
+            }
+            Err(err) => last_err = Some(err),
+        }
+    }
+    if tracks.is_empty() {
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+    }
+    Ok(tracks)
 }
 
 // ---------------------------------------------------------------------------
@@ -389,12 +522,17 @@ pub async fn maritime(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
     let now_ms = Utc::now().timestamp_millis();
     let mut positions = client.snapshot(now_ms, ttl, 200);
     if positions.is_empty() {
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        positions = client.snapshot(Utc::now().timestamp_millis(), ttl, 200);
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            positions = client.snapshot(Utc::now().timestamp_millis(), ttl, 200);
+            if !positions.is_empty() {
+                break;
+            }
+        }
     }
     let events = positions
         .into_iter()
-        .take(50)
+        .take(120)
         .filter_map(|p| {
             let coordinates = valid_coord(p.lon, p.lat)?;
             let timestamp = p.time_utc.clone().unwrap_or_else(|| {
@@ -595,4 +733,34 @@ pub async fn digitraffic(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         );
     }
     Ok(events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adsb_parses_lon_lat_without_swapping() {
+        let payload = json!({
+            "ac": [
+                {
+                    "hex": "ae117c",
+                    "flight": "RCH230  ",
+                    "t": "C17",
+                    "desc": "Boeing C-17A Globemaster III",
+                    "lat": 61.128349,
+                    "lon": -158.851624,
+                    "alt_baro": 28975,
+                    "gs": 459.1,
+                    "track": 84.5
+                }
+            ]
+        });
+        let events = parse_adsb_mil(&payload, Utc::now(), 50);
+        assert_eq!(events.len(), 1);
+        let coords = events[0].coordinates.expect("coordinates");
+        assert!((coords.latitude - 61.128349).abs() < 1e-6);
+        assert!((coords.longitude - (-158.851624)).abs() < 1e-6);
+        assert!(events[0].title.contains("RCH230"));
+    }
 }

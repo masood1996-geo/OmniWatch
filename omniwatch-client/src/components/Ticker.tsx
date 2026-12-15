@@ -15,9 +15,19 @@ interface TickerProps {
 }
 
 export function Ticker({ events, criticalCount, lastUpdate, sweepDurationMs, sseConnected, sseMode, sourceUrl }: TickerProps) {
-  const items = [
-    ...events.filter(e => e.severity === 'critical' || e.severity === 'major').slice(0, 20),
-  ];
+  const items = (() => {
+    const perSource = new Map<string, number>();
+    const out: OmniEvent[] = [];
+    for (const e of events) {
+      if (e.severity !== 'critical' && e.severity !== 'major') continue;
+      const n = perSource.get(e.source) ?? 0;
+      if (n >= 3) continue;
+      perSource.set(e.source, n + 1);
+      out.push(e);
+      if (out.length >= 20) break;
+    }
+    return out;
+  })();
   // Deterministic UTC label so SSR/static prerender and browser hydration agree
   // (no setState-in-effect and no timezone mismatch).
   const stamp = process.env.NEXT_PUBLIC_BUILD_TIME;

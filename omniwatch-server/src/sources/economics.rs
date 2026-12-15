@@ -9,41 +9,120 @@ use futures_util::future::join_all;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+struct FinnhubSymbol {
+    symbol: &'static str,
+    name: &'static str,
+    lon: f64,
+    lat: f64,
+}
+
+const FINNHUB_SYMBOLS: [FinnhubSymbol; 6] = [
+    FinnhubSymbol {
+        symbol: "SPY",
+        name: "S&P 500 ETF (SPY)",
+        lon: -74.01,
+        lat: 40.71,
+    },
+    FinnhubSymbol {
+        symbol: "GLD",
+        name: "Gold ETF (GLD)",
+        lon: -74.01,
+        lat: 40.71,
+    },
+    FinnhubSymbol {
+        symbol: "USO",
+        name: "Crude Oil ETF (USO)",
+        lon: -95.37,
+        lat: 29.76,
+    },
+    FinnhubSymbol {
+        symbol: "TLT",
+        name: "20Y+ Treasury ETF (TLT)",
+        lon: -77.04,
+        lat: 38.90,
+    },
+    FinnhubSymbol {
+        symbol: "LMT",
+        name: "Lockheed Martin (LMT)",
+        lon: -77.10,
+        lat: 38.98,
+    },
+    FinnhubSymbol {
+        symbol: "RTX",
+        name: "RTX Defense (RTX)",
+        lon: -77.09,
+        lat: 38.88,
+    },
+];
+
 pub async fn finnhub_vix(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
     let key = ctx.cfg.keys.finnhub.clone();
     if key.is_empty() {
         bail!("FINNHUB_API_KEY not set");
     }
-    let url = format!(
-        "https://finnhub.io/api/v1/quote?symbol=^VIX&token={}",
-        urlencoding::encode(&key)
-    );
-    let data = get_json(&ctx, &url, &[], 10_000).await?;
-    let vix = vnum(&data, "c")
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .ok_or_else(|| {
-            anyhow!("Finnhub returned no VIX price (free tier may not include index quotes)")
-        })?;
-    Ok(vec![OmniEvent::new(
-        "econ-vix-live",
-        "finnhub",
-        "VIX Volatility Index (LIVE)",
-        if vix > 20.0 {
-            Severity::Major
-        } else {
-            Severity::Minor
-        },
-        "economics",
-    )
-    .coords(Some(Coordinates {
-        longitude: -87.6,
-        latitude: 41.8,
-    }))
-    .fetch_time(ctx.now)
-    .meta(json!({
-        "value": format!("{vix:.2}"),
-        "trend": if vix > 21.0 { "BEARISH PANIC" } else { "STABLE" },
-    }))])
+    let futures = FINNHUB_SYMBOLS.iter().map(|sym| {
+        let ctx = ctx.clone();
+        let key = key.clone();
+        async move {
+            let url = format!(
+                "https://finnhub.io/api/v1/quote?symbol={}&token={}",
+                urlencoding::encode(sym.symbol),
+                urlencoding::encode(&key)
+            );
+            let data = get_json(&ctx, &url, &[], 10_000).await?;
+            let price = vnum(&data, "c")
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .ok_or_else(|| anyhow!("Finnhub returned no quote for {}", sym.symbol))?;
+            let pct = vnum(&data, "dp").filter(|v| v.is_finite()).unwrap_or(0.0);
+            let abs = pct.abs();
+            let severity = if abs > 5.0 {
+                Severity::Critical
+            } else if abs > 3.0 {
+                Severity::Major
+            } else if abs > 1.5 {
+                Severity::Moderate
+            } else {
+                Severity::Minor
+            };
+            let sign = if pct >= 0.0 { "+" } else { "" };
+            let quote_ts = to_iso(data.get("t"));
+            Ok::<_, anyhow::Error>(
+                OmniEvent::new(
+                    format!("finnhub-{}", sym.symbol.to_ascii_lowercase()),
+                    "finnhub",
+                    format!("{}: ${price:.2} ({sign}{pct:.2}%)", sym.name),
+                    severity,
+                    "economics",
+                )
+                .coords(valid_coord(sym.lon, sym.lat))
+                .source_time_or_now(quote_ts, ctx.now)
+                .meta(json!({
+                    "symbol": sym.symbol,
+                    "price": format!("{price:.2}"),
+                    "changePct": format!("{sign}{pct:.2}%"),
+                    "high": data.get("h"),
+                    "low": data.get("l"),
+                    "provider": "Finnhub real-time ETF/equity quote",
+                })),
+            )
+        }
+    });
+    let results = join_all(futures).await;
+    let mut events = Vec::new();
+    let mut last_err = None;
+    for res in results {
+        match res {
+            Ok(ev) => events.push(ev),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    if events.is_empty() {
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+        bail!("Finnhub returned no market quotes");
+    }
+    Ok(events)
 }
 
 struct YahooSymbol {
@@ -53,7 +132,13 @@ struct YahooSymbol {
     lat: Option<f64>,
 }
 
-const YAHOO_SYMBOLS: [YahooSymbol; 8] = [
+const YAHOO_SYMBOLS: [YahooSymbol; 9] = [
+    YahooSymbol {
+        symbol: "^VIX",
+        name: "CBOE Volatility Index (VIX)",
+        lon: Some(-87.63),
+        lat: Some(41.88),
+    },
     YahooSymbol {
         symbol: "^GSPC",
         name: "S&P 500",

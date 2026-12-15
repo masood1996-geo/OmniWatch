@@ -52,6 +52,7 @@ pub struct KeysConfig {
     pub patentsview: String,
     pub reddit_client_id: String,
     pub reddit_client_secret: String,
+    pub reliefweb_appname: String,
 }
 
 #[derive(Debug, Clone)]
@@ -59,6 +60,7 @@ pub struct FeaturesConfig {
     pub overpass_power_plants: bool,
     pub carrier_mmsis: Vec<String>,
     pub kiwisdr_url: String,
+    pub adsb_live_enabled: bool,
 }
 
 impl Default for FeaturesConfig {
@@ -67,6 +69,7 @@ impl Default for FeaturesConfig {
             overpass_power_plants: false,
             carrier_mmsis: Vec::new(),
             kiwisdr_url: "http://rx.linkfanel.net/kiwisdr_com.js".to_string(),
+            adsb_live_enabled: true,
         }
     }
 }
@@ -85,6 +88,11 @@ pub struct Config {
     pub max_sse_clients: usize,
     pub history_db_path: String,
     pub history_retention_days: u32,
+    pub llm_provider: String,
+    pub llm_base_url: String,
+    pub llm_model: String,
+    pub llm_api_key: String,
+    pub llm_max_tokens: u32,
     pub ollama_host: String,
     pub ollama_model: String,
     pub ollama_api_key: String,
@@ -193,6 +201,52 @@ impl Config {
             .filter(|s| !s.is_empty())
             .collect();
 
+        let ollama_host =
+            opt_text(get("OLLAMA_HOST")).unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
+        let ollama_model =
+            opt_text(get("OLLAMA_MODEL")).unwrap_or_else(|| "gemma3:27b".to_string());
+        let ollama_api_key = opt_text(get("OLLAMA_API_KEY")).unwrap_or_default();
+
+        let opencode_key = opt_text(get("OPENCODE_GO_API_KEY"));
+        let explicit_llm_key = opt_text(get("LLM_API_KEY"));
+        let explicit_llm_base =
+            opt_text(get("LLM_BASE_URL")).or_else(|| opt_text(get("OPENCODE_GO_BASE_URL")));
+        let explicit_provider = opt_text(get("LLM_PROVIDER")).map(|v| v.to_ascii_lowercase());
+        let llm_provider = match explicit_provider.as_deref() {
+            Some("openai" | "opencode" | "opencode-go") => "openai".to_string(),
+            Some("ollama") => "ollama".to_string(),
+            _ => {
+                if opencode_key.is_some()
+                    || explicit_llm_base.is_some()
+                    || explicit_llm_key.is_some()
+                {
+                    "openai".to_string()
+                } else {
+                    "ollama".to_string()
+                }
+            }
+        };
+        let llm_base_url = explicit_llm_base.unwrap_or_else(|| {
+            if llm_provider == "openai" {
+                "https://opencode.ai/zen/go/v1".to_string()
+            } else {
+                ollama_host.clone()
+            }
+        });
+        let llm_api_key = explicit_llm_key
+            .or(opencode_key)
+            .unwrap_or_else(|| ollama_api_key.clone());
+        let llm_model = opt_text(get("LLM_MODEL"))
+            .or_else(|| opt_text(get("OPENCODE_GO_MODEL")))
+            .unwrap_or_else(|| {
+                if llm_provider == "openai" {
+                    "deepseek-v4.1-flash".to_string()
+                } else {
+                    ollama_model.clone()
+                }
+            });
+        let llm_max_tokens = number(get("LLM_MAX_TOKENS"), 512, 64, 2048) as u32;
+
         Self {
             env_name,
             port: number(get("PORT"), 4100, 1, 65535) as u16,
@@ -204,16 +258,19 @@ impl Config {
             admin_api_key: opt_text(get("ADMIN_API_KEY")).unwrap_or_default(),
             require_api_key: truthy(get("REQUIRE_API_KEY"), false),
             rate_limit_per_min: number(get("RATE_LIMIT_PER_MIN"), 120, 1, 1_000_000) as u32,
-            chat_rate_limit_per_min: number(get("CHAT_RATE_LIMIT_PER_MIN"), 10, 1, 1_000_000)
-                as u32,
+            chat_rate_limit_per_min: number(get("CHAT_RATE_LIMIT_PER_MIN"), 6, 1, 1_000_000) as u32,
             max_sse_clients: number(get("MAX_SSE_CLIENTS"), 50, 1, 100_000) as usize,
             history_db_path: opt_text(get("HISTORY_DB_PATH"))
                 .unwrap_or_else(default_history_db_path),
             history_retention_days: number(get("HISTORY_RETENTION_DAYS"), 30, 1, 3650) as u32,
-            ollama_host: opt_text(get("OLLAMA_HOST"))
-                .unwrap_or_else(|| "http://127.0.0.1:11434".to_string()),
-            ollama_model: opt_text(get("OLLAMA_MODEL")).unwrap_or_else(|| "gemma3:27b".to_string()),
-            ollama_api_key: opt_text(get("OLLAMA_API_KEY")).unwrap_or_default(),
+            llm_provider,
+            llm_base_url,
+            llm_model,
+            llm_api_key,
+            llm_max_tokens,
+            ollama_host,
+            ollama_model,
+            ollama_api_key,
             llm_correlation_enabled: truthy(get("LLM_CORRELATION_ENABLED"), true),
             chat_enabled: truthy(get("CHAT_ENABLED"), true),
             alert_webhook_url: webhook,
@@ -256,16 +313,46 @@ impl Config {
                 patentsview: opt_text(get("PATENTSVIEW_API_KEY")).unwrap_or_default(),
                 reddit_client_id: opt_text(get("REDDIT_CLIENT_ID")).unwrap_or_default(),
                 reddit_client_secret: opt_text(get("REDDIT_CLIENT_SECRET")).unwrap_or_default(),
+                reliefweb_appname: opt_text(get("RELIEFWEB_APPNAME")).unwrap_or_default(),
             },
             features: FeaturesConfig {
                 overpass_power_plants: truthy(get("ENABLE_OVERPASS_POWERPLANTS"), false),
                 carrier_mmsis,
                 kiwisdr_url: opt_text(get("KIWISDR_URL"))
                     .unwrap_or_else(|| "http://rx.linkfanel.net/kiwisdr_com.js".to_string()),
+                adsb_live_enabled: truthy(get("ADSB_LIVE_ENABLED"), true),
             },
             adapter_timeout_ms: number(get("ADAPTER_TIMEOUT_MS"), 60_000, 1_000, 300_000),
             hsts: truthy(get("HSTS"), false),
         }
+    }
+
+    /// Return all configured secret values (len >= 8) so output scrubbers can guarantee
+    /// none of them ever appear in a chat response.
+    pub fn configured_secrets(&self) -> Vec<&str> {
+        [
+            self.admin_api_key.as_str(),
+            self.llm_api_key.as_str(),
+            self.ollama_api_key.as_str(),
+            self.aisstream.api_key.as_str(),
+            self.opensky.client_secret.as_str(),
+            self.telegram_bot_token.as_str(),
+            self.smtp.pass.as_str(),
+            self.alert_webhook_url.as_str(),
+            self.keys.firms.as_str(),
+            self.keys.fred.as_str(),
+            self.keys.finnhub.as_str(),
+            self.keys.eia.as_str(),
+            self.keys.acled.as_str(),
+            self.keys.cloudflare.as_str(),
+            self.keys.gfw.as_str(),
+            self.keys.openaq.as_str(),
+            self.keys.patentsview.as_str(),
+            self.keys.reddit_client_secret.as_str(),
+        ]
+        .into_iter()
+        .filter(|s| s.len() >= 8)
+        .collect()
     }
 
     /// Deterministic defaults for tests; every field is public and can be overridden.
@@ -277,6 +364,7 @@ impl Config {
         map.insert("CHAT_RATE_LIMIT_PER_MIN", "1000");
         map.insert("HISTORY_DB_PATH", ":memory:");
         map.insert("LLM_CORRELATION_ENABLED", "false");
+        map.insert("ADSB_LIVE_ENABLED", "false");
         Self::from_env(|k| map.get(k).map(|v| (*v).to_string()))
     }
 }

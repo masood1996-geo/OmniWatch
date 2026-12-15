@@ -84,6 +84,31 @@ pub async fn gdelt(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
 // DeepState Ukraine frontline
 // ---------------------------------------------------------------------------
 
+fn clean_deepstate_label(raw: &str) -> String {
+    let parts: Vec<&str> = raw
+        .split("///")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.starts_with("geoJSON."))
+        .collect();
+    // Prefer an ASCII/English segment when DeepState includes bilingual "UA /// EN".
+    let chosen = parts
+        .iter()
+        .find(|p| p.is_ascii() && !p.eq_ignore_ascii_case("unknown status"))
+        .or_else(|| {
+            parts
+                .iter()
+                .find(|p| !p.eq_ignore_ascii_case("unknown status"))
+        })
+        .copied()
+        .unwrap_or("Contested sector");
+    if chosen.eq_ignore_ascii_case("unknown status") || chosen.contains("Статус невідомий")
+    {
+        "Contested / unconfirmed sector".to_string()
+    } else {
+        chosen.chars().take(90).collect()
+    }
+}
+
 pub async fn deepstate(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
     let payload = get_json(
         &ctx,
@@ -99,7 +124,11 @@ pub async fn deepstate(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         .and_then(Value::as_array)
         .ok_or_else(|| anyhow!("DeepState payload missing GeoJSON features"))?;
     let mut events = Vec::new();
-    for (index, feature) in features.iter().take(40).enumerate() {
+    let mut seen_cells = std::collections::HashSet::new();
+    for (index, feature) in features.iter().enumerate() {
+        if events.len() >= 25 {
+            break;
+        }
         let Some(geometry) = feature.get("geometry") else {
             continue;
         };
@@ -115,31 +144,44 @@ pub async fn deepstate(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         let Some(coordinates) = coordinates else {
             continue;
         };
+        let cell = (
+            (coordinates.latitude * 6.0).round() as i64,
+            (coordinates.longitude * 6.0).round() as i64,
+        );
+        if !seen_cells.insert(cell) {
+            continue;
+        }
         let props = feature.get("properties").unwrap_or(&Value::Null);
         let date = to_iso(props.get("date")).or_else(|| to_iso(props.get("updated")));
         let id = props
             .get("id")
-            .or_else(|| props.get("name"))
             .or_else(|| feature.get("id"))
             .map(value_to_string)
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| index.to_string());
-        let title = props
+            .unwrap_or_else(|| {
+                format!(
+                    "{index}-{:.2}-{:.2}",
+                    coordinates.latitude, coordinates.longitude
+                )
+            });
+        let raw_title = props
             .get("name")
             .or_else(|| props.get("type"))
             .and_then(Value::as_str)
-            .unwrap_or("Zone change");
+            .unwrap_or("Frontline sector");
+        let label = clean_deepstate_label(raw_title);
         events.push(
             OmniEvent::new(
                 format!("deepstate-{id}"),
                 "deepstate",
-                format!("Frontline: {title}"),
-                Severity::Critical,
+                format!("Ukraine Frontline: {label}"),
+                Severity::Major,
                 "conflict",
             )
             .coords(Some(coordinates))
             .source_time_or_now(date, ctx.now)
             .meta(json!({
+                "sector": label,
                 "type": props.get("type"),
                 "description": props.get("description"),
                 "controlledBy": props.get("controlled_by"),
@@ -150,13 +192,148 @@ pub async fn deepstate(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
 }
 
 // ---------------------------------------------------------------------------
-// Overpass (OSM)
+// Overpass (OSM) + Wikidata SPARQL fallback
 // ---------------------------------------------------------------------------
 
-pub const OVERPASS_ENDPOINTS: [&str; 2] = [
+pub const OVERPASS_ENDPOINTS: [&str; 3] = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ];
+
+pub fn parse_wkt_point(wkt: &str) -> Option<crate::model::Coordinates> {
+    let inner = wkt
+        .trim()
+        .strip_prefix("Point(")
+        .or_else(|| wkt.trim().strip_prefix("POINT("))?
+        .strip_suffix(')')?;
+    let mut parts = inner.split_whitespace();
+    let lon: f64 = parts.next()?.parse().ok()?;
+    let lat: f64 = parts.next()?.parse().ok()?;
+    valid_coord(lon, lat)
+}
+
+async fn wikidata_sparql(ctx: &AdapterCtx, query: &str) -> anyhow::Result<Vec<Value>> {
+    let url = format!(
+        "https://query.wikidata.org/sparql?query={}",
+        urlencoding::encode(query)
+    );
+    let payload = get_json(
+        ctx,
+        &url,
+        &[("Accept", "application/sparql-results+json")],
+        18_000,
+    )
+    .await?;
+    Ok(payload
+        .get("results")
+        .and_then(|r| r.get("bindings"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+async fn military_bases_wikidata(ctx: &AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
+    let query = r#"SELECT ?item ?itemLabel ?countryLabel ?coord WHERE {
+  VALUES ?cls { wd:Q695850 wd:Q245016 }
+  ?item wdt:P31 ?cls ; wdt:P625 ?coord .
+  OPTIONAL { ?item wdt:P17 ?country . }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+} LIMIT 120"#;
+    let rows = wikidata_sparql(ctx, query).await?;
+    let mut events = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        let Some(wkt) = row.get("coord").and_then(|c| vstr(c, "value")) else {
+            continue;
+        };
+        let Some(coords) = parse_wkt_point(wkt) else {
+            continue;
+        };
+        let uri = row.get("item").and_then(|v| vstr(v, "value")).unwrap_or("");
+        let qid = uri.rsplit('/').next().unwrap_or("");
+        if qid.is_empty() || !seen.insert(qid.to_string()) {
+            continue;
+        }
+        let label = row
+            .get("itemLabel")
+            .and_then(|v| vstr(v, "value"))
+            .unwrap_or("Military installation");
+        if label.starts_with('Q') && label[1..].chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let country = row.get("countryLabel").and_then(|v| vstr(v, "value"));
+        events.push(
+            OmniEvent::new(
+                format!("military-wd-{qid}"),
+                "osm-military",
+                format!(
+                    "{}{}",
+                    label,
+                    country.map(|c| format!(" ({c})")).unwrap_or_default()
+                ),
+                Severity::Moderate,
+                "military",
+            )
+            .coords(Some(coords))
+            .fetch_time(ctx.now)
+            .meta(json!({
+                "name": label,
+                "country": country,
+                "wikidataId": qid,
+                "provider": "Wikidata SPARQL (CC0 fallback when Overpass is saturated)",
+            })),
+        );
+    }
+    Ok(events)
+}
+
+async fn overpass_taiwan_wikidata(ctx: &AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
+    let query = r#"SELECT ?item ?itemLabel ?coord WHERE {
+  ?item wdt:P31/wdt:P279* wd:Q159719 ; wdt:P17 wd:Q865 ; wdt:P625 ?coord .
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+} LIMIT 25"#;
+    let rows = wikidata_sparql(ctx, query).await?;
+    let mut events = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        let Some(wkt) = row.get("coord").and_then(|c| vstr(c, "value")) else {
+            continue;
+        };
+        let Some(coords) = parse_wkt_point(wkt) else {
+            continue;
+        };
+        let qid = row
+            .get("item")
+            .and_then(|v| vstr(v, "value"))
+            .and_then(|u| u.rsplit('/').next())
+            .unwrap_or("");
+        if qid.is_empty() || !seen.insert(qid.to_string()) {
+            continue;
+        }
+        let label = row
+            .get("itemLabel")
+            .and_then(|v| vstr(v, "value"))
+            .unwrap_or("Infrastructure facility");
+        events.push(
+            OmniEvent::new(
+                format!("infra-wd-{qid}"),
+                "overpass(terramind)",
+                format!("[GBA EXPOSURE] {label}"),
+                Severity::Moderate,
+                "infrastructure",
+            )
+            .coords(Some(coords))
+            .fetch_time(ctx.now)
+            .meta(json!({
+                "category": "Power Plant",
+                "source": "Wikidata SPARQL (CC0 fallback)",
+                "wikidataId": qid,
+            })),
+        );
+    }
+    Ok(events)
+}
 
 const REGIONS: [(&str, &str); 4] = [
     ("europe", "35,-12,60,45"),
@@ -325,7 +502,10 @@ async fn fetch_regions(
 }
 
 pub async fn military_bases(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
-    fetch_regions(&ctx, "\"military\"=\"base\"", RegionKind::Military, 40, 150).await
+    match fetch_regions(&ctx, "\"military\"=\"base\"", RegionKind::Military, 40, 150).await {
+        Ok(events) if !events.is_empty() => Ok(events),
+        Ok(_) | Err(_) => military_bases_wikidata(&ctx).await,
+    }
 }
 
 pub async fn power_plants(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
@@ -336,8 +516,11 @@ pub async fn power_plants(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
 }
 
 pub async fn overpass(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
-    let query = "[out:json][timeout:20];(nwr[\"power\"=\"plant\"](22.0, 119.0, 25.0, 122.0);nwr[\"military\"=\"base\"](22.0, 119.0, 25.0, 122.0););out center 20;";
-    let data = overpass_query(&ctx, query, 30_000).await?;
+    let query = "[out:json][timeout:15];(nwr[\"power\"=\"plant\"](22.0, 119.0, 25.0, 122.0);nwr[\"military\"=\"base\"](22.0, 119.0, 25.0, 122.0););out center 20;";
+    let data = match overpass_query(&ctx, query, 15_000).await {
+        Ok(data) => data,
+        Err(_) => return overpass_taiwan_wikidata(&ctx).await,
+    };
     let mut events = Vec::new();
     for element in varr(&data, "elements") {
         let Some(coordinates) = osm_element_coords(element) else {
@@ -634,5 +817,25 @@ mod tests {
         assert_eq!(coords.latitude, 10.0);
         assert_eq!(coords.longitude, 20.0);
         assert!(osm_element_coords(&json!({"lat":"x","lon":1})).is_none());
+    }
+
+    #[test]
+    fn wikidata_wkt_point_parses_lon_lat() {
+        let c = parse_wkt_point("Point(-79.9125 44.271666666)").unwrap();
+        assert!((c.longitude - (-79.9125)).abs() < 1e-6);
+        assert!((c.latitude - 44.271666666).abs() < 1e-6);
+        assert!(parse_wkt_point("bad").is_none());
+    }
+
+    #[test]
+    fn deepstate_label_cleans_bilingual_unknown() {
+        assert_eq!(
+            clean_deepstate_label("Статус невідомий /// Unknown status /// geoJSON.status.unknown"),
+            "Contested / unconfirmed sector"
+        );
+        assert_eq!(
+            clean_deepstate_label("Покровськ /// Pokrovsk sector"),
+            "Pokrovsk sector"
+        );
     }
 }

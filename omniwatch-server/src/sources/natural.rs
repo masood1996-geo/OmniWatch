@@ -67,7 +67,7 @@ pub async fn usgs(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
 pub async fn eonet(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
     let data = get_json(
         &ctx,
-        "https://eonet.gsfc.nasa.gov/api/v3/events?category=wildfires&status=open&days=7",
+        "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&days=14&limit=40",
         &[],
         12_000,
     )
@@ -96,17 +96,30 @@ pub async fn eonet(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
             .or_else(|| id.as_i64().map(|n| n.to_string()));
         let Some(id) = id else { continue };
         let date = to_iso(last.get("date"));
+        let cat_id = api_event
+            .get("categories")
+            .and_then(Value::as_array)
+            .and_then(|cats| cats.first())
+            .and_then(|c| vstr(c, "id"))
+            .unwrap_or("wildfires");
+        let (event_type, severity) = match cat_id {
+            "wildfires" => ("fire", Severity::Major),
+            "volcanoes" => ("volcano", Severity::Major),
+            "severeStorms" | "floods" => ("weather", Severity::Major),
+            _ => ("weather", Severity::Moderate),
+        };
         events.push(
             OmniEvent::new(
                 format!("nasa-eonet-{id}"),
                 "nasa-eonet",
-                vstr(api_event, "title").unwrap_or("Wildfire"),
-                Severity::Major,
-                "fire",
+                vstr(api_event, "title").unwrap_or("Natural Hazard"),
+                severity,
+                event_type,
             )
             .coords(Some(coordinates))
             .source_time_or_now(date, ctx.now)
             .meta(json!({
+                "category": cat_id,
                 "categories": api_event.get("categories"),
                 "sources": api_event.get("sources"),
             })),
@@ -191,7 +204,7 @@ pub fn gdacs_alert_to_severity(level: Option<&str>) -> Severity {
 pub async fn volcanoes(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
     let payload = get_json(
         &ctx,
-        "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?eventlist=VO&limit=30",
+        "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?eventlist=EQ,TC,FL,VO,DR,WF&limit=40",
         &[("Accept", "application/json")],
         15_000,
     )
@@ -231,25 +244,31 @@ pub async fn volcanoes(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         let url = props
             .get("url")
             .and_then(|u| vstr(u, "report").or_else(|| vstr(u, "geometry")));
+        let gdacs_type = vstr(props, "eventtype").unwrap_or("VO");
+        let event_type = match gdacs_type {
+            "VO" => "volcano",
+            "EQ" => "earthquake",
+            "WF" => "fire",
+            _ => "weather",
+        };
         events.push(
             OmniEvent::new(
-                format!(
-                    "gdacs-volcano-{}-{event_id}",
-                    vstr(props, "eventtype").unwrap_or("EV")
-                ),
+                format!("gdacs-{gdacs_type}-{event_id}"),
                 "gdacs-volcano",
                 title,
                 gdacs_alert_to_severity(vstr(props, "alertlevel")),
-                "volcano",
+                event_type,
             )
             .coords(Some(coordinates))
             .source_time_or_now(date, ctx.now)
             .meta(json!({
                 "alertLevel": props.get("alertlevel"),
+                "gdacsType": gdacs_type,
                 "eventName": props.get("eventname"),
+                "country": props.get("country"),
                 "glide": props.get("glide"),
                 "url": url,
-                "source": "GDACS (EC JRC) aggregating Smithsonian GVP",
+                "source": "GDACS Global Disaster Alert and Coordination System (EC JRC)",
             })),
         );
     }

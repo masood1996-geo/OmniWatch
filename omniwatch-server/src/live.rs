@@ -4,7 +4,9 @@
 use crate::config::Config;
 use crate::model::{iso, FetchClass};
 use crate::sources::helpers::{as_f64, value_to_string, USER_AGENT};
-use crate::sources::transport::{fetch_opensky_states, has_opensky_credentials, OpenSkyState};
+use crate::sources::transport::{
+    fetch_adsb_commercial_tracks, fetch_opensky_states, has_opensky_credentials, OpenSkyState,
+};
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
@@ -17,6 +19,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 pub const AIRCRAFT_REFRESH_MS: i64 = 15_000;
+pub const ADSB_HUB_REFRESH_MS: i64 = 30_000;
 
 pub struct SharedClients {
     pub http: reqwest::Client,
@@ -461,13 +464,30 @@ impl LiveTracking {
         })
     }
 
-    fn aircraft_can_live(&self) -> bool {
+    fn opensky_can_live(&self) -> bool {
         (has_opensky_credentials(&self.cfg) || self.cfg.opensky.allow_anonymous)
             && !self.cfg.opensky.bbox.is_empty()
     }
 
+    fn aircraft_can_live(&self) -> bool {
+        self.opensky_can_live() || self.cfg.features.adsb_live_enabled
+    }
+
+    fn aircraft_refresh_interval_ms(&self) -> i64 {
+        if self.opensky_can_live() {
+            AIRCRAFT_REFRESH_MS
+        } else {
+            ADSB_HUB_REFRESH_MS
+        }
+    }
+
     fn aircraft_live_note(&self) -> String {
-        if !has_opensky_credentials(&self.cfg) && !self.cfg.opensky.allow_anonymous {
+        if self.opensky_can_live() {
+            String::new()
+        } else if self.cfg.features.adsb_live_enabled {
+            "Live commercial aircraft via adsb.lol (5 global airspace hubs, 30s refresh)"
+                .to_string()
+        } else if !has_opensky_credentials(&self.cfg) && !self.cfg.opensky.allow_anonymous {
             "OpenSky OAuth2 credentials not configured (OPENSKY_CLIENT_ID/SECRET); live 15s refresh disabled. Anonymous mode is credit-metered and blocked on many cloud hosts.".to_string()
         } else if self.cfg.opensky.bbox.is_empty() {
             "OPENSKY_BBOX required for live refresh so credit use stays bounded.".to_string()
@@ -508,10 +528,11 @@ impl LiveTracking {
         if !self.aircraft_can_live() {
             return;
         }
+        let refresh_ms = self.aircraft_refresh_interval_ms();
         let now_ms = Utc::now().timestamp_millis();
         {
             let inner = self.inner.lock().expect("live tracking lock");
-            if now_ms - inner.last_attempt_ms < AIRCRAFT_REFRESH_MS {
+            if now_ms - inner.last_attempt_ms < refresh_ms {
                 return;
             }
         }
@@ -519,26 +540,38 @@ impl LiveTracking {
         let now_ms = Utc::now().timestamp_millis();
         {
             let mut inner = self.inner.lock().expect("live tracking lock");
-            if now_ms - inner.last_attempt_ms < AIRCRAFT_REFRESH_MS {
+            if now_ms - inner.last_attempt_ms < refresh_ms {
                 return;
             }
             inner.last_attempt_ms = now_ms;
         }
-        let result = fetch_opensky_states(
-            &self.clients,
-            &self.cfg,
-            Some(&self.cfg.opensky.bbox),
-            self.cfg.opensky.allow_anonymous,
-            12_000,
-        )
-        .await;
+        let result: anyhow::Result<Vec<LiveTrack>> = if self.opensky_can_live() {
+            fetch_opensky_states(
+                &self.clients,
+                &self.cfg,
+                Some(&self.cfg.opensky.bbox),
+                self.cfg.opensky.allow_anonymous,
+                12_000,
+            )
+            .await
+            .map(|(states, _)| Self::aircraft_tracks_from_states(&states, now_ms))
+        } else {
+            fetch_adsb_commercial_tracks(&self.clients, 10_000).await
+        };
         let mut inner = self.inner.lock().expect("live tracking lock");
         match result {
-            Ok((states, _)) => {
-                inner.aircraft_tracks = Self::aircraft_tracks_from_states(&states, now_ms);
+            Ok(tracks) => {
+                inner.aircraft_tracks = tracks;
                 inner.last_success_at = Some(iso(Utc::now()));
                 inner.aircraft_error = false;
-                inner.aircraft_note = None;
+                inner.aircraft_note = if self.opensky_can_live() {
+                    None
+                } else {
+                    Some(
+                        "Live commercial flights via adsb.lol (5 global hubs, 30s refresh)"
+                            .to_string(),
+                    )
+                };
             }
             Err(err) => {
                 inner.aircraft_error = true;
@@ -551,7 +584,10 @@ impl LiveTracking {
         if !self.aircraft_can_live() {
             Some(self.aircraft_live_note())
         } else {
-            inner.aircraft_note.clone()
+            inner.aircraft_note.clone().or_else(|| {
+                let note = self.aircraft_live_note();
+                (!note.is_empty()).then_some(note)
+            })
         }
     }
 
@@ -560,14 +596,23 @@ impl LiveTracking {
         let inner = self.inner.lock().expect("live tracking lock");
         let aircraft_tracks = inner.aircraft_tracks.clone();
         let can_live = self.aircraft_can_live();
+        let use_opensky = self.opensky_can_live() || !self.cfg.features.adsb_live_enabled;
         let aircraft_status = LiveClassStatus {
             fetch_class: if can_live {
                 FetchClass::Live
             } else {
                 FetchClass::Disabled
             },
-            provider: "OpenSky Network".to_string(),
-            license: "OpenSky Network terms (non-commercial, attribution)".to_string(),
+            provider: if use_opensky {
+                "OpenSky Network".to_string()
+            } else {
+                "adsb.lol (global hubs)".to_string()
+            },
+            license: if use_opensky {
+                "OpenSky Network terms (non-commercial, attribution)".to_string()
+            } else {
+                "ODbL 1.0 (adsb.lol)".to_string()
+            },
             count: aircraft_tracks.len(),
             note: self.provider_note(&inner),
             last_success_at: inner.last_success_at.clone(),

@@ -161,10 +161,10 @@ html, body {
 }
 .ow-ticker {
   position: absolute; bottom: 0; left: 0; right: 0; height: 36px; z-index: 30;
-  background: rgba(5,5,5,0.9); border-top: 1px solid rgba(255,255,255,0.06);
-  display: flex; align-items: center; overflow: hidden; padding: 0 16px; backdrop-filter: blur(8px);
+  background: rgba(5,5,5,0.92); border-top: 1px solid rgba(255,255,255,0.06);
+  display: flex; align-items: center; overflow: hidden; padding: 0 14px; gap: 0; backdrop-filter: blur(8px);
 }
-.ow-ticker-track { white-space: nowrap; display: flex; gap: 40px; animation: marquee 90s linear infinite; }
+.ow-ticker-track { white-space: nowrap; display: inline-flex; gap: 36px; padding-left: 100%; animation: marquee 90s linear infinite; will-change: transform; }
 .ow-stale-banner {
   position: absolute; top: 88px; left: 50%; transform: translateX(-50%); z-index: 28;
   display: flex; align-items: center; gap: 8px; padding: 7px 14px;

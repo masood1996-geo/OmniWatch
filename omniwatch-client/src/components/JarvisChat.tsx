@@ -10,7 +10,7 @@ interface ChatMessage {
 }
 
 export function JarvisChat({ onClose }: { onClose?: () => void }) {
-  const [log, setLog] = useState<ChatMessage[]>([{ sender: 'AI', text: 'J.A.R.V.I.S online. Ask about the current signals; answers cite provider and fetch class when the LLM is reachable.' }]);
+  const [log, setLog] = useState<ChatMessage[]>([{ sender: 'AI', text: 'J.A.R.V.I.S online. Ask about live OmniWatch signals, flights, vessels, hazards, or dashboard features.' }]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
