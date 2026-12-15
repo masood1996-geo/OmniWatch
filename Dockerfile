@@ -2,13 +2,14 @@
 
 # 1) Dashboard static export (Next.js).
 FROM node:22-slim AS client-build
-WORKDIR /app/client
-COPY omniwatch-client/package.json omniwatch-client/package-lock.json* ./
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY omniwatch-client/package.json ./omniwatch-client/
 RUN npm ci --no-audit --no-fund
-COPY omniwatch-client/ ./
+COPY omniwatch-client/ ./omniwatch-client/
 ARG NEXT_PUBLIC_API_BASE=""
 ENV NEXT_PUBLIC_API_BASE=$NEXT_PUBLIC_API_BASE
-RUN npm run build
+RUN npm run build --workspace omniwatch-client
 
 # 2) Rust API server.
 FROM rust:1.100-slim-bookworm AS server-build
@@ -37,7 +38,7 @@ ENV OMNIWATCH_ENV=production \
     PORT=7860 \
     HISTORY_DB_PATH=/app/server/data/omniwatch.db
 COPY --from=server-build /app/server/target/release/omniwatch-server /usr/local/bin/omniwatch-server
-COPY --from=client-build /app/client/out /app/client/out
+COPY --from=client-build /app/omniwatch-client/out /app/client/out
 RUN mkdir -p /app/server/data && chown -R omniwatch:omniwatch /app
 USER omniwatch
 EXPOSE 7860
