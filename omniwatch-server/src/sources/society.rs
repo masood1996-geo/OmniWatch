@@ -615,6 +615,14 @@ pub async fn ioda(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         let start_ts = to_iso(item.get("start"));
         let duration = vnum(item, "duration").unwrap_or(0.0);
         let score = vnum(item, "score").unwrap_or(0.0);
+        let start_secs = vnum(item, "start").unwrap_or(0.0);
+        let ended_at_secs = start_secs + duration;
+        // Treat an outage as over once its window closed more than 30 minutes ago.
+        let ongoing = start_secs <= 0.0 || ended_at_secs >= (end - 1_800) as f64;
+        let mut severity = outage_score_to_severity(score, duration);
+        if !ongoing && severity > Severity::Moderate {
+            severity = Severity::Moderate;
+        }
         events.push(
             OmniEvent::new(
                 format!(
@@ -623,12 +631,13 @@ pub async fn ioda(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
                 ),
                 "ioda",
                 format!(
-                    "Internet outage: {} ({}, {} min)",
+                    "Internet outage{}: {} ({}, {} min)",
+                    if ongoing { "" } else { " (ended)" },
                     vstr(item, "location_name").unwrap_or(&upper),
                     vstr(item, "datasource").unwrap_or("bgp"),
                     (duration / 60.0).round() as i64
                 ),
-                outage_score_to_severity(score, duration),
+                severity,
                 "infrastructure",
             )
             .coords(centroid.and_then(|(lon, lat)| valid_coord(lon, lat)))
@@ -639,6 +648,8 @@ pub async fn ioda(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
                 "datasource": item.get("datasource"),
                 "score": score,
                 "durationSeconds": duration,
+                "ongoing": ongoing,
+                "endedAt": if ongoing { None } else { chrono::DateTime::from_timestamp(ended_at_secs as i64, 0).map(crate::model::iso) },
                 "note": if centroid.is_some() { "Marker at country centroid (approximate)" } else { "No map marker: IODA entity has no coordinates" },
             })),
         );
@@ -653,7 +664,8 @@ pub async fn ioda(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
 pub async fn who(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
     let data = get_json(
         &ctx,
-        "https://www.who.int/api/hubs/diseaseoutbreaknews",
+        // Without an explicit order the hub returns items from the early 2000s first.
+        "https://www.who.int/api/hubs/diseaseoutbreaknews?$orderby=PublicationDate%20desc&$top=10",
         &[],
         15_000,
     )

@@ -5,7 +5,7 @@ use crate::alerts::engine::{synthetic_test_event, AlertError, AlertRuleInput, Al
 use crate::app::{AppContext, ClientErrorEntry, VERSION};
 use crate::error::ApiError;
 use crate::http::middleware::{AuthInfo, JsonBody, PeerAddr};
-use crate::model::{iso, FetchClass, OmniEvent, Severity};
+use crate::model::{iso, parse_utc, DataKind, FetchClass, OmniEvent, Severity, SourceStatus};
 use crate::pipeline::delta::compute_delta;
 use crate::sources::helpers::parse_time_str;
 use crate::sse::sse_frame;
@@ -89,9 +89,44 @@ pub async fn health(State(ctx): State<Arc<AppContext>>) -> Json<Value> {
         .as_ref()
         .map(|s| s.sources.clone())
         .unwrap_or_default();
+    // An enabled source is failing when its last attempt errored, its circuit is open after
+    // failures, or it has never succeeded. These used to be invisible ("skipped" = green).
+    let failing: Vec<Value> = source_health
+        .iter()
+        .filter(|h| h.fetch_class != FetchClass::Disabled)
+        .filter(|h| {
+            h.status == SourceStatus::Error
+                || (h.status == SourceStatus::Skipped && h.consecutive_failures > 0)
+                || (h.last_success_at.is_none() && h.last_error_at.is_some())
+        })
+        .map(|h| {
+            json!({
+                "id": h.id,
+                "label": h.label,
+                "tier": h.tier,
+                "consecutiveFailures": h.consecutive_failures,
+                "lastError": h.last_error,
+                "lastSuccessAt": h.last_success_at,
+                "circuitOpenUntil": h.circuit_open_until,
+            })
+        })
+        .collect();
+    let mut kind_counts: HashMap<&'static str, usize> = HashMap::new();
+    if let Some(s) = sweep.as_ref() {
+        for e in &s.events {
+            *kind_counts.entry(e.kind.as_str()).or_default() += 1;
+        }
+    }
+    let status = match (sweep.is_some(), failing.is_empty()) {
+        (false, _) => "starting",
+        (true, true) => "operational",
+        (true, false) => "degraded",
+    };
     Json(json!({
         "success": true,
-        "status": if sweep.is_some() { "operational" } else { "starting" },
+        "status": status,
+        "failingSources": failing,
+        "kindCounts": kind_counts,
         "uptime": ctx.started_at.elapsed().as_secs_f64(),
         "lastSweep": sweep.as_ref().map(|s| s.timestamp.clone()),
         "sweepDurationMs": sweep.as_ref().map(|s| s.duration_ms).unwrap_or(0),
@@ -129,10 +164,35 @@ pub async fn adapters(State(ctx): State<Arc<AppContext>>) -> Json<Value> {
 
 pub async fn events(
     State(ctx): State<Arc<AppContext>>,
+    headers: HeaderMap,
+    uri: Uri,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> ApiResult {
     let q = query_map(query)?;
     let sweep = ctx.engine.last_sweep();
+    // The payload only changes once per sweep: let clients revalidate for free.
+    let etag = format!(
+        "W/\"{}\"",
+        crate::sources::helpers::hash_id(&[
+            sweep
+                .as_ref()
+                .map(|s| s.timestamp.as_str())
+                .unwrap_or("none"),
+            uri.query().unwrap_or(""),
+        ])
+    );
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split(',').any(|t| t.trim() == etag))
+        .unwrap_or(false)
+    {
+        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        if let Ok(v) = HeaderValue::from_str(&etag) {
+            resp.headers_mut().insert(header::ETAG, v);
+        }
+        return Ok(resp);
+    }
     let mut filtered: Vec<OmniEvent> = sweep.as_ref().map(|s| s.events.clone()).unwrap_or_default();
     if let Some(source) = q.get("source").filter(|v| !v.is_empty()) {
         filtered.retain(|e| &e.source == source);
@@ -191,6 +251,123 @@ pub async fn events(
             }
         });
     }
+    if let Some(kinds) = q
+        .get("kind")
+        .filter(|v| !v.is_empty() && v.as_str() != "all")
+    {
+        let mut wanted = Vec::new();
+        for k in kinds.split(',') {
+            let Some(kind) = DataKind::parse(k.trim()) else {
+                return Err(ApiError::bad(
+                    "invalid_filter",
+                    "kind must be a comma list of signal, track, reference, series (or all).",
+                ));
+            };
+            wanted.push(kind);
+        }
+        filtered.retain(|e| wanted.contains(&e.kind));
+    }
+    if let Some(bbox) = q.get("bbox").filter(|v| !v.is_empty()) {
+        let parts: Vec<f64> = bbox
+            .split(',')
+            .filter_map(|p| p.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .collect();
+        let [min_lon, min_lat, max_lon, max_lat] = parts[..] else {
+            return Err(ApiError::bad(
+                "invalid_filter",
+                "bbox must be minLon,minLat,maxLon,maxLat.",
+            ));
+        };
+        let crosses_antimeridian = min_lon > max_lon;
+        filtered.retain(|e| {
+            e.coordinates
+                .map(|c| {
+                    let lon_ok = if crosses_antimeridian {
+                        c.longitude >= min_lon || c.longitude <= max_lon
+                    } else {
+                        c.longitude >= min_lon && c.longitude <= max_lon
+                    };
+                    lon_ok && c.latitude >= min_lat && c.latitude <= max_lat
+                })
+                .unwrap_or(false)
+        });
+    }
+    if let Some(since) = q.get("since").filter(|v| !v.is_empty()) {
+        let Some(since) = parse_time_str(since).as_deref().and_then(parse_utc) else {
+            return Err(ApiError::bad(
+                "invalid_filter",
+                "since must be an ISO-8601 time.",
+            ));
+        };
+        filtered.retain(|e| {
+            let raw = e
+                .source_timestamp
+                .as_deref()
+                .unwrap_or(e.timestamp.as_str());
+            parse_utc(raw).map(|t| t >= since).unwrap_or(false)
+        });
+    }
+    if let Some(min) = q.get("minConfidence").filter(|v| !v.is_empty()) {
+        let Some(min) = min.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)) else {
+            return Err(ApiError::bad(
+                "invalid_filter",
+                "minConfidence must be between 0 and 1.",
+            ));
+        };
+        filtered.retain(|e| {
+            e.provenance
+                .as_ref()
+                .map(|p| p.confidence >= min)
+                .unwrap_or(false)
+        });
+    }
+    match q.get("sort").map(|s| s.as_str()).filter(|s| !s.is_empty()) {
+        None => {}
+        Some("recent") => filtered.sort_by_key(|e| std::cmp::Reverse(event_time(e))),
+        Some("severity") => filtered.sort_by(|a, b| {
+            b.severity
+                .rank()
+                .cmp(&a.severity.rank())
+                .then_with(|| event_time(b).cmp(&event_time(a)))
+        }),
+        Some(_) => {
+            return Err(ApiError::bad(
+                "invalid_filter",
+                "sort must be recent or severity.",
+            ));
+        }
+    }
+    let matched = filtered.len();
+    let offset = match q.get("offset").filter(|v| !v.is_empty()) {
+        Some(v) => v.parse::<usize>().map_err(|_| {
+            ApiError::bad("invalid_offset", "offset must be a non-negative integer.")
+        })?,
+        None => 0,
+    };
+    let limit = match q.get("limit").filter(|v| !v.is_empty()) {
+        Some(v) => Some(
+            v.parse::<usize>()
+                .ok()
+                .filter(|n| (1..=5_000).contains(n))
+                .ok_or_else(|| {
+                    ApiError::bad("invalid_limit", "limit must be between 1 and 5000.")
+                })?,
+        ),
+        None => None,
+    };
+    let mut kind_counts: HashMap<&'static str, usize> = HashMap::new();
+    for event in &filtered {
+        *kind_counts.entry(event.kind.as_str()).or_default() += 1;
+    }
+    let filtered: Vec<OmniEvent> = match limit {
+        Some(limit) => filtered.into_iter().skip(offset).take(limit).collect(),
+        None => filtered.into_iter().skip(offset).collect(),
+    };
+    let next_offset = limit.and_then(|_| {
+        let next = offset + filtered.len();
+        (next < matched).then_some(next)
+    });
     let mut provenance_counts: HashMap<String, usize> = HashMap::new();
     for event in &filtered {
         let class = event
@@ -200,7 +377,7 @@ pub async fn events(
             .unwrap_or("unknown");
         *provenance_counts.entry(class.to_string()).or_default() += 1;
     }
-    Ok(Json(json!({
+    let mut resp = Json(json!({
         "success": true,
         "count": filtered.len(),
         "totalCount": sweep.as_ref().map(|s| s.events.len()).unwrap_or(0),
@@ -209,8 +386,26 @@ pub async fn events(
         "sweepDurationMs": sweep.as_ref().map(|s| s.duration_ms).unwrap_or(0),
         "refreshIntervalMs": ctx.cfg.refresh_interval_ms,
         "provenanceCounts": provenance_counts,
+        "kindCounts": kind_counts,
+        "matched": matched,
+        "offset": offset,
+        "limit": limit,
+        "nextOffset": next_offset,
         "events": filtered,
-    })))
+    }))
+    .into_response();
+    if let Ok(v) = HeaderValue::from_str(&etag) {
+        resp.headers_mut().insert(header::ETAG, v);
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    Ok(resp)
+}
+
+fn event_time(e: &OmniEvent) -> String {
+    e.source_timestamp
+        .clone()
+        .unwrap_or_else(|| e.timestamp.clone())
 }
 
 pub async fn delta(State(ctx): State<Arc<AppContext>>) -> Json<Value> {

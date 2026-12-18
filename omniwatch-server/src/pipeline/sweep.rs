@@ -4,7 +4,8 @@
 use crate::config::Config;
 use crate::live::SharedClients;
 use crate::model::{
-    iso, normalize_event, FetchClass, OmniEvent, SourceHealthState, SourceStatus, SweepResult,
+    iso, normalize_event, retain_fresh, FetchClass, OmniEvent, SourceHealthState, SourceStatus,
+    SweepResult,
 };
 use crate::sources::health::HealthTracker;
 use crate::sources::{Adapter, AdapterCtx};
@@ -181,10 +182,14 @@ impl SweepEngine {
             match joined {
                 Ok((i, meta, Ok((raw_events, latency_ms)))) => {
                     let fetched_at = (self.now_fn)();
-                    let normalized: Vec<OmniEvent> = raw_events
+                    let mut normalized: Vec<OmniEvent> = raw_events
                         .into_iter()
                         .map(|raw| normalize_event(raw, &meta, fetched_at))
                         .collect();
+                    let stale = retain_fresh(&mut normalized, meta.max_age_ms, fetched_at);
+                    if stale > 0 {
+                        tracing::debug!("[Sweep] {}: dropped {stale} stale rows", meta.id);
+                    }
                     let completed_at = (self.now_fn)();
                     self.health.lock().expect("health lock").mark_success(
                         &meta.id,
@@ -214,8 +219,13 @@ impl SweepEngine {
             }
         }
 
+        // Cached rows age between fetches, so freshness is re-checked at assembly time.
+        let assembled_at = (self.now_fn)();
         let mut all_events: Vec<OmniEvent> = Vec::new();
-        for list in events_by_adapter {
+        for (i, mut list) in events_by_adapter.into_iter().enumerate() {
+            if let Some(adapter) = self.adapters.get(i) {
+                retain_fresh(&mut list, adapter.meta.max_age_ms, assembled_at);
+            }
             all_events.extend(list);
         }
         let correlated = evaluate_intelligence(&self.clients, &self.cfg, all_events).await;
@@ -246,9 +256,13 @@ impl SweepEngine {
             .iter()
             .filter(|a| a.meta.fetch_class == FetchClass::Disabled)
             .count();
+        // A source whose circuit is open is still failing; "skipped" must not read as healthy.
         let error_sources = sources
             .values()
-            .filter(|s| s.status == SourceStatus::Error)
+            .filter(|s| {
+                s.status == SourceStatus::Error
+                    || (s.status == SourceStatus::Skipped && s.consecutive_failures > 0)
+            })
             .count();
         let result = SweepResult {
             events: correlated,
@@ -311,6 +325,40 @@ mod tests {
         let mut cfg = Config::for_tests();
         cfg.adapter_timeout_ms = 2_000;
         Arc::new(cfg)
+    }
+
+    #[tokio::test]
+    async fn stale_rows_are_dropped_by_max_age() {
+        let fresh = OmniEvent::new("fresh", "fake", "Fresh", Severity::Major, "radiation")
+            .source_time(Some("2026-09-27T09:00:00.000Z".to_string()));
+        let stale = OmniEvent::new("stale", "fake", "Stale", Severity::Critical, "radiation")
+            .source_time(Some("2020-09-07T02:44:57.000Z".to_string()));
+        let undated = OmniEvent::new(
+            "undated",
+            "fake",
+            "No provider time",
+            Severity::Minor,
+            "radiation",
+        );
+        let mut adapter = static_adapter(
+            "fake",
+            "Fake",
+            FetchClass::Live,
+            vec![fresh, stale, undated],
+        );
+        adapter.meta.max_age_ms = Some(2 * crate::sources::DAY_MS);
+        let fixed = DateTime::parse_from_rfc3339("2026-09-27T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let engine = SweepEngine::with_now(
+            test_cfg(),
+            SharedClients::new(),
+            vec![adapter],
+            Arc::new(move || fixed),
+        );
+        let result = engine.run().await;
+        let ids: Vec<&str> = result.events.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["fresh", "undated"]);
     }
 
     #[tokio::test]

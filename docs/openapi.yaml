@@ -69,6 +69,14 @@ paths:
         - { name: fetchClass, in: query, schema: { type: string, enum: [live, delayed, static, simulated, disabled] } }
         - { name: hideNonLive, in: query, schema: { type: string, enum: ["true", "false"] } }
         - { name: timeRange, in: query, schema: { type: string, enum: [hour, day, week] } }
+        - { name: kind, in: query, schema: { type: string, example: "signal,track" }, description: "Comma list of signal, track, reference, series, or all (default all)" }
+        - { name: bbox, in: query, schema: { type: string, example: "-10,35,30,60" }, description: "minLon,minLat,maxLon,maxLat; minLon > maxLon crosses the antimeridian" }
+        - { name: since, in: query, schema: { type: string, format: date-time }, description: Only rows whose provider (or fetch) time is at or after this instant }
+        - { name: minConfidence, in: query, schema: { type: number, minimum: 0, maximum: 1 } }
+        - { name: sort, in: query, schema: { type: string, enum: [recent, severity] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 5000 }, description: Page size (omit for all rows) }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 }, description: "Rows to skip; use nextOffset from the previous page" }
+        - { name: If-None-Match, in: header, schema: { type: string }, description: "ETag from a previous response; 304 when the sweep and query are unchanged" }
       responses:
         "200":
           description: Events with provenance

@@ -535,9 +535,13 @@ pub async fn maritime(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         .take(120)
         .filter_map(|p| {
             let coordinates = valid_coord(p.lon, p.lat)?;
-            let timestamp = p.time_utc.clone().unwrap_or_else(|| {
-                iso(DateTime::from_timestamp_millis(p.received_at).unwrap_or(ctx.now))
-            });
+            let timestamp = p
+                .time_utc
+                .as_deref()
+                .and_then(parse_time_str)
+                .unwrap_or_else(|| {
+                    iso(DateTime::from_timestamp_millis(p.received_at).unwrap_or(ctx.now))
+                });
             Some(
                 OmniEvent::new(
                     format!("maritime-{}", p.mmsi),

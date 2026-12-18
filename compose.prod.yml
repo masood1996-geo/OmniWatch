@@ -1,0 +1,43 @@
+services:
+  omniwatch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE: ""
+    image: omniwatch:prod
+    container_name: omniwatch
+    ports:
+      - "127.0.0.1:7860:7860"
+    env_file:
+      - ./omniwatch-server/.env
+    volumes:
+      - omniwatch-data:/app/server/data
+    restart: unless-stopped
+    networks:
+      - omniwatch-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7860/api/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 120s
+      retries: 3
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.2  # pinned; bump deliberately
+    container_name: omniwatch-cloudflared
+    command: tunnel --no-autoupdate run
+    env_file:
+      - ./.tunnel.env
+    restart: unless-stopped
+    depends_on:
+      - omniwatch
+    networks:
+      - omniwatch-net
+
+volumes:
+  omniwatch-data:
+
+networks:
+  omniwatch-net:
+    driver: bridge

@@ -4,7 +4,7 @@
 use super::health::HealthTracker;
 use super::*;
 use crate::config::Config;
-use crate::model::FetchClass;
+use crate::model::{DataKind, FetchClass};
 use std::sync::Arc;
 
 macro_rules! adapter {
@@ -40,8 +40,44 @@ fn key_present(cfg: &Config, name: &str) -> bool {
     }
 }
 
+/// Data policy per adapter: what its rows are and how old a provider timestamp may be before
+/// the row is dropped. One table so the classification is auditable in one place.
+pub fn data_policy(id: &str) -> (DataKind, Option<u64>) {
+    use DataKind::*;
+    match id {
+        // Moving positions: a position older than a few hours is not a position.
+        "adsb" | "carrier-ais" | "opensky" | "aisstream" | "amtrak" | "digitraffic" => {
+            (Track, Some(6 * HOUR_MS))
+        }
+        "celestrak" => (Track, None),
+        // Static context layers: never counted as signals, never carry severity.
+        "mil-bases" | "satnogs" | "tinygs" | "kiwisdr" | "powerplants" | "datacenters"
+        | "cctv-mesh" | "overpass" => (Reference, None),
+        // Periodic values: their latest print can legitimately be weeks old (monthly data).
+        "finnhub" | "yahoo-finance" | "fred" | "us-treasury" | "bls" | "ny-fed-gscpi"
+        | "un-comtrade" | "usaspending" | "eia" | "polymarket" | "ofac" | "opensanctions" => {
+            (Series, None)
+        }
+        // Signals with provider-specific freshness windows.
+        "usgs" => (Signal, Some(7 * DAY_MS)),
+        "nasa-eonet" => (Signal, Some(30 * DAY_MS)),
+        "nasa-firms" | "openaq" | "safecast" | "noaa-swpc" => (Signal, Some(2 * DAY_MS)),
+        // GDACS: currency is decided by the provider's own `iscurrent` flag in the adapter.
+        "volcanoes" => (Signal, None),
+        "noaa-weather" | "gdelt" | "reddit" | "rss" | "ioda" => (Signal, Some(3 * DAY_MS)),
+        "bluesky" | "cloudflare-radar" => (Signal, Some(7 * DAY_MS)),
+        "reliefweb" | "gfw-fishing" => (Signal, Some(14 * DAY_MS)),
+        "who" => (Signal, Some(60 * DAY_MS)),
+        // Safety net for any signal adapter without an explicit window.
+        _ => (Signal, Some(30 * DAY_MS)),
+    }
+}
+
 fn finalize(adapters: &mut [Adapter], cfg: &Config) {
     for adapter in adapters.iter_mut() {
+        let (kind, max_age_ms) = data_policy(&adapter.meta.id);
+        adapter.meta.kind = kind;
+        adapter.meta.max_age_ms = max_age_ms;
         let missing: Vec<String> = adapter
             .meta
             .requires_keys
@@ -697,6 +733,27 @@ pub fn build_engine_parts(cfg: &Arc<Config>) -> (Vec<Adapter>, HealthTracker) {
     let adapters = build_registry(cfg);
     let health = HealthTracker::new(&adapters.iter().map(|a| a.meta.clone()).collect::<Vec<_>>());
     (adapters, health)
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    #[test]
+    fn data_policy_classifies_layers() {
+        assert_eq!(data_policy("datacenters").0, DataKind::Reference);
+        assert_eq!(data_policy("mil-bases").0, DataKind::Reference);
+        assert_eq!(data_policy("adsb").0, DataKind::Track);
+        assert_eq!(data_policy("fred"), (DataKind::Series, None));
+        assert_eq!(
+            data_policy("safecast"),
+            (DataKind::Signal, Some(2 * DAY_MS))
+        );
+        assert_eq!(
+            data_policy("brand-new-source"),
+            (DataKind::Signal, Some(30 * DAY_MS))
+        );
+    }
 }
 
 #[cfg(test)]

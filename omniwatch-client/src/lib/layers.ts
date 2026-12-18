@@ -19,7 +19,7 @@ export const LAYER_DEFS: LayerDef[] = [
   { key: 'earthquake', label: 'Earthquakes', icon: Activity, color: '#f97316', types: ['earthquake'] },
   { key: 'fire', label: 'Wildfires (EONET)', icon: Flame, color: '#ef4444', types: ['fire'] },
   { key: 'firmsfire', label: 'FIRMS Fires (VIIRS)', icon: Flame, color: '#ff6b35', types: ['firmsfire'] },
-  { key: 'volcano', label: 'Volcanoes (GDACS)', icon: Mountain, color: '#f43f5e', types: ['volcano'] },
+  { key: 'volcano', label: 'Volcanoes', icon: Mountain, color: '#f43f5e', types: ['volcano'] },
   { key: 'weather', label: 'Severe Weather', icon: CloudLightning, color: '#a78bfa', types: ['weather'] },
   { key: 'radiation', label: 'Radiation Monitors', icon: Radio, color: '#eab308', types: ['radiation'] },
   { key: 'airquality', label: 'Air Quality (PM2.5)', icon: Wind, color: '#94a3b8', types: ['airquality'] },

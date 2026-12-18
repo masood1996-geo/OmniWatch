@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.1.0 — 2026-12-18
+
+### Data you can trust (Phase 0)
+
+- **Data kinds.** Every adapter and row now has a `kind`: `signal` (discrete event), `track`
+  (moving position), `reference` (static context layer) or `series` (periodic value). The
+  policy lives in one table (`sources/registry.rs::data_policy`) and is exposed on
+  `/api/adapters`. Reference rows never carry severity. The dashboard feed, counters and
+  ticker show signals only; the map still shows every layer.
+- **Freshness.** Rows whose provider time is older than their adapter's `maxAgeMs` are
+  dropped at the sweep boundary and again at assembly (cached rows age too).
+- **Safecast** now queries by capture time (last 24 h) instead of upload time, which had
+  surfaced readings from 2000–2025 as live "critical" radiation.
+- **WHO** Disease Outbreak News is ordered newest-first (items from ~2005 were shown).
+- **GDACS** uses the provider's current-event list (`EVENTS4APP`, `iscurrent`), source id is
+  now `gdacs` (was `gdacs-volcano`), metadata carries `fromDate`/`toDate`.
+- **IODA** marks outages whose window has closed as "(ended)" and caps them at moderate.
+- **AISStream** timestamps (Go `time.String()` format) are parsed to RFC 3339.
+- **Honest health.** Open-circuit and never-succeeded sources count as failing;
+  `/api/health` reports `status: degraded`, `failingSources[]` and `kindCounts`.
+- **`/api/events`**: `kind`, `bbox`, `since`, `minConfidence`, `sort`, `limit`/`offset`
+  (with `matched`, `nextOffset`), and a weak `ETag` with `304 Not Modified` revalidation.
+- History rows store `kind` (automatic `ALTER TABLE` migration).
+
 ## 3.0.0 — 2026-12-15
 
 ### Rust rewrite of the API server

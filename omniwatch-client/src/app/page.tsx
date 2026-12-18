@@ -6,6 +6,7 @@ import { fetchEvents, fetchHealth, fetchLiveTracks, apiSourceLink, streamUrl } f
 import { LAYER_DEFS } from '../lib/layers';
 import type { VisualMode } from '../lib/layers';
 import type { HealthResponse, LiveClassStatus, LiveTrack, OmniEvent, SourceStatusMap } from '../lib/types';
+import { isSignal } from '../lib/types';
 import { TopBar, LocateBar } from '../components/TopBar';
 import { FiltersBar, type Filters } from '../components/FiltersBar';
 import { LayerPanel } from '../components/LayerPanel';
@@ -172,9 +173,13 @@ export default function OmniWatchDashboard() {
     });
   }, [events, enabledLayers, filters, nowMs]);
 
+  // Map shows every layer; feed, counts and ticker only show discrete events, so static
+  // context (bases, datacenters, cameras), positions and price prints never read as alerts.
+  const visibleSignals = useMemo(() => visibleEvents.filter(isSignal), [visibleEvents]);
+
   const feedEvents = useMemo(() => {
     const sevRank: Record<string, number> = { critical: 3, major: 2, moderate: 1, minor: 0 };
-    const sorted = [...visibleEvents].sort((a, b) => {
+    const sorted = [...visibleSignals].sort((a, b) => {
       const sDiff = (sevRank[b.severity] ?? 0) - (sevRank[a.severity] ?? 0);
       if (sDiff !== 0) return sDiff;
       return new Date(b.sourceTimestamp || b.timestamp).getTime() - new Date(a.sourceTimestamp || a.timestamp).getTime();
@@ -201,7 +206,7 @@ export default function OmniWatchDashboard() {
       if (!added) break;
     }
     return out;
-  }, [visibleEvents]);
+  }, [visibleSignals]);
 
   const liveAircraftCount = useMemo(
     () => liveTracks.filter(t => t.type === 'aircraft').length,
@@ -212,8 +217,8 @@ export default function OmniWatchDashboard() {
     [liveTracks],
   );
 
-  const criticalCount = visibleEvents.filter(e => e.severity === 'critical').length;
-  const majorCount = visibleEvents.filter(e => e.severity === 'major').length;
+  const criticalCount = visibleSignals.filter(e => e.severity === 'critical').length;
+  const majorCount = visibleSignals.filter(e => e.severity === 'major').length;
   const searchResults = searchQuery.trim()
     ? visibleEvents.filter(e => e.title.toLowerCase().includes(searchQuery.toLowerCase()) || e.source.toLowerCase().includes(searchQuery.toLowerCase()))
     : [];
@@ -233,7 +238,7 @@ export default function OmniWatchDashboard() {
     <div style={{ position: 'relative', width: '100vw', height: '100vh', background: '#000', overflow: 'hidden' }}>
       <TopBar
         sseConnected={sseConnected}
-        signalCount={visibleEvents.length}
+        signalCount={visibleSignals.length}
         criticalCount={criticalCount}
         majorCount={majorCount}
         liveTracks={liveTracks}
@@ -288,7 +293,7 @@ export default function OmniWatchDashboard() {
           <div style={{ borderTop: '1px solid rgba(255,255,255,0.06)', padding: '12px 14px' }}>
             <span style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '1.5px', color: '#999', textTransform: 'uppercase', display: 'block', marginBottom: '6px' }}>Provenance</span>
             <div style={{ fontSize: '10px', color: '#666', lineHeight: 1.5 }}>
-              {disabledCount} sources have no live data; {errorCount} failed on the last sweep.
+              {disabledCount} sources have no live data; {errorCount} are currently failing{health?.failingSources?.length ? ` (${health.failingSources.map(f => f.label).join(', ')})` : ''}.
               Live positions appear only when a provider reports them. Open any event for provider, license, fetch class and confidence.
             </div>
             {liveStatus?.vessels.fetchClass === 'disabled' && (
@@ -307,7 +312,7 @@ export default function OmniWatchDashboard() {
       <div className="ow-right-panel">
         <div style={{ padding: '12px 14px', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '1.5px', color: '#999', textTransform: 'uppercase' }}>Signal Feed</span>
-          <span style={{ fontSize: '10px', color: '#555', fontFamily: 'monospace' }}>{feedEvents.length}/{visibleEvents.length}</span>
+          <span style={{ fontSize: '10px', color: '#555', fontFamily: 'monospace' }}>{feedEvents.length}/{visibleSignals.length}</span>
         </div>
         <LiveFeed events={feedEvents} loading={loading} onSelect={selectFromFeed} onRefresh={() => void loadEvents()} error={error} />
       </div>
@@ -334,7 +339,7 @@ export default function OmniWatchDashboard() {
       />
 
       <Ticker
-        events={visibleEvents}
+        events={visibleSignals}
         criticalCount={criticalCount}
         lastUpdate={lastUpdate}
         sweepDurationMs={sweepDurationMs}

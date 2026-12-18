@@ -576,3 +576,90 @@ async fn chat_guard_blocks_secret_extraction_and_hides_internal_errors() {
     assert!(!offline["reply"].as_str().unwrap().contains("127.0.0.1"));
     assert!(!offline["reply"].as_str().unwrap().contains("Error:"));
 }
+
+#[tokio::test]
+async fn events_support_paging_kind_bbox_since_and_etag() {
+    let app = build_app(&[]).await;
+    let r = &app.router;
+
+    let (status, headers, body) = get(r, "/api/events?limit=1&offset=0", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["count"], 1);
+    assert_eq!(body["matched"], 1);
+    assert_eq!(body["limit"], 1);
+    assert!(body["nextOffset"].is_null());
+    assert_eq!(body["events"][0]["kind"], "signal");
+    assert_eq!(body["kindCounts"]["signal"], 1);
+
+    // Revalidation: same sweep + same query => 304 with no body.
+    let etag = headers
+        .get(header::ETAG)
+        .expect("etag header")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (status, _, _) = get(
+        r,
+        "/api/events?limit=1&offset=0",
+        &[("if-none-match", &etag)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+
+    let (_, _, body) = get(r, "/api/events?kind=reference,track", &[]).await;
+    assert_eq!(body["count"], 0);
+    let (_, _, body) = get(r, "/api/events?kind=all", &[]).await;
+    assert_eq!(body["count"], 1);
+
+    let (_, _, body) = get(r, "/api/events?bbox=0,0,10,10", &[]).await;
+    assert_eq!(body["count"], 1);
+    let (_, _, body) = get(r, "/api/events?bbox=20,20,30,30", &[]).await;
+    assert_eq!(body["count"], 0);
+    // Antimeridian-crossing box (170E..-170W) excludes 5E.
+    let (_, _, body) = get(r, "/api/events?bbox=170,-10,-170,10", &[]).await;
+    assert_eq!(body["count"], 0);
+
+    let (_, _, body) = get(r, "/api/events?since=2026-09-27T00:00:00Z", &[]).await;
+    assert_eq!(body["count"], 1);
+    let (_, _, body) = get(r, "/api/events?since=2026-09-28T00:00:00Z", &[]).await;
+    assert_eq!(body["count"], 0);
+
+    for bad in [
+        "/api/events?limit=0",
+        "/api/events?limit=abc",
+        "/api/events?kind=bogus",
+        "/api/events?bbox=1,2,3",
+        "/api/events?since=yesterday-ish",
+        "/api/events?minConfidence=2",
+        "/api/events?sort=random",
+    ] {
+        let (status, _, body) = get(r, bad, &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(body["success"], false, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn health_reports_failing_sources_as_degraded() {
+    let mut cfg = Config::for_tests();
+    cfg.adapter_timeout_ms = 2_000;
+    cfg.ollama_host = "http://127.0.0.1:1".to_string();
+    let failing = omniwatch_server::sources::Adapter::new(
+        omniwatch_server::sources::AdapterMeta::new("broken", "Broken feed", 1, FetchClass::Live)
+            .provider("Test")
+            .confidence(0.9),
+        Arc::new(|_ctx| Box::pin(async { anyhow::bail!("upstream 429") })),
+    );
+    let adapters = vec![
+        static_adapter("fake", "Fake adapter", FetchClass::Live, vec![test_event()]),
+        failing,
+    ];
+    let ctx = AppContext::build(Arc::new(cfg), adapters).expect("build app");
+    let router = build_router(ctx.clone());
+    ctx.engine.run().await;
+    let (status, _, body) = get(&router, "/api/health", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "degraded");
+    assert_eq!(body["errorSources"], 1);
+    assert_eq!(body["failingSources"][0]["id"], "broken");
+}

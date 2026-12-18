@@ -73,6 +73,11 @@ pub fn parse_time_str(input: &str) -> Option<String> {
     if let Ok(dt) = DateTime::parse_from_rfc2822(s) {
         return Some(iso(dt.with_timezone(&Utc)));
     }
+    // Go's time.String() form used by AISStream: "2026-12-18 16:43:25.0825 +0000 UTC".
+    let go_trimmed = s.strip_suffix(" UTC").unwrap_or(s);
+    if let Ok(dt) = DateTime::parse_from_str(go_trimmed, "%Y-%m-%d %H:%M:%S%.f %z") {
+        return Some(iso(dt.with_timezone(&Utc)));
+    }
     for fmt in ["%Y-%m-%dT%H:%M:%S%.f%z", "%Y-%m-%d %H:%M:%S%z"] {
         if let Ok(dt) = DateTime::parse_from_str(s, fmt) {
             return Some(iso(dt.with_timezone(&Utc)));
@@ -338,6 +343,14 @@ pub fn path_encode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_go_time_string_from_aisstream() {
+        assert_eq!(
+            parse_time_str("2026-12-18 16:43:25.082582907 +0000 UTC").as_deref(),
+            Some("2026-12-18T16:43:25.082Z")
+        );
+    }
     use serde_json::json;
 
     #[test]

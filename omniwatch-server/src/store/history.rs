@@ -141,6 +141,16 @@ impl HistoryStore {
             );
             "#,
         )?;
+        // v3.1: rows carry their data kind (signal/track/reference/series).
+        let has_kind: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'kind'")?
+            .exists([])?;
+        if !has_kind {
+            conn.execute_batch(
+                "ALTER TABLE events ADD COLUMN kind TEXT NOT NULL DEFAULT 'signal';
+                 CREATE INDEX IF NOT EXISTS idx_events_kind ON events (kind);",
+            )?;
+        }
         Ok(())
     }
 
@@ -175,9 +185,10 @@ impl HistoryStore {
             {
                 let mut upsert_event = tx.prepare(
                     r#"
-                    INSERT INTO events (id, first_seen_at, last_seen_at, source, severity, title, event_type, longitude, latitude, source_timestamp, fetched_at, provenance, metadata)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    INSERT INTO events (id, first_seen_at, last_seen_at, source, severity, title, event_type, longitude, latitude, source_timestamp, fetched_at, provenance, metadata, kind)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                     ON CONFLICT(id) DO UPDATE SET
+                      kind = excluded.kind,
                       last_seen_at = excluded.last_seen_at,
                       severity = excluded.severity,
                       title = excluded.title,
@@ -204,6 +215,7 @@ impl HistoryStore {
                             .as_ref()
                             .map(|p| serde_json::to_string(p).unwrap_or_default()),
                         serde_json::to_string(&event.metadata).unwrap_or_else(|_| "{}".to_string()),
+                        event.kind.as_str(),
                     ])?;
                 }
             }
@@ -408,6 +420,12 @@ fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<OmniEvent> {
         source_timestamp,
         fetched_at: row.get("fetched_at")?,
         event_type: row.get("event_type")?,
+        kind: row
+            .get::<_, Option<String>>("kind")
+            .ok()
+            .flatten()
+            .and_then(|k| crate::model::DataKind::parse(&k))
+            .unwrap_or_default(),
         metadata,
         provenance,
     })

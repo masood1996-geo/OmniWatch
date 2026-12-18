@@ -494,6 +494,7 @@ mod tests {
             source_timestamp: None,
             fetched_at: None,
             event_type: "conflict".into(),
+            kind: crate::model::DataKind::Signal,
             metadata: json!({}),
             provenance: None,
         }

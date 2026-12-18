@@ -2,6 +2,9 @@ export type FetchClass = 'live' | 'delayed' | 'static' | 'simulated' | 'disabled
 
 export type Severity = 'minor' | 'moderate' | 'major' | 'critical';
 
+/** signal = discrete event; track = moving position; reference = static context; series = periodic value. */
+export type DataKind = 'signal' | 'track' | 'reference' | 'series';
+
 export interface Coordinates {
   longitude: number;
   latitude: number;
@@ -30,8 +33,14 @@ export interface OmniEvent {
   sourceTimestamp?: string | null;
   fetchedAt?: string;
   eventType: string;
+  kind?: DataKind;
   metadata: Record<string, unknown>;
   provenance?: EventProvenance;
+}
+
+/** True for rows that are discrete events (older servers send no kind: treat as signal). */
+export function isSignal(ev: Pick<OmniEvent, 'kind'>): boolean {
+  return !ev.kind || ev.kind === 'signal';
 }
 
 export interface SourceStats {
@@ -123,4 +132,16 @@ export interface HealthResponse {
   errorSources: number;
   sources: SourceStatusMap;
   sourceHealth: SourceHealth[];
+  failingSources?: FailingSource[];
+  kindCounts?: Partial<Record<DataKind, number>>;
+}
+
+export interface FailingSource {
+  id: string;
+  label: string;
+  tier: number;
+  consecutiveFailures: number;
+  lastError: string | null;
+  lastSuccessAt: string | null;
+  circuitOpenUntil: string | null;
 }

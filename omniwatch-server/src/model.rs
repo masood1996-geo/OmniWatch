@@ -100,6 +100,42 @@ pub struct Coordinates {
     pub latitude: f64,
 }
 
+/// What an adapter's rows *are*. Only `Signal` rows are discrete, time-bound events that
+/// belong in feeds, counts, alerts and severity summaries. `Track` rows are moving positions
+/// (aircraft, vessels, satellites, trains), `Reference` rows are static context layers
+/// (bases, datacenters, receivers, cameras) and `Series` rows are periodic values
+/// (prices, yields, indices) that only mean something against their own history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DataKind {
+    #[default]
+    Signal,
+    Track,
+    Reference,
+    Series,
+}
+
+impl DataKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DataKind::Signal => "signal",
+            DataKind::Track => "track",
+            DataKind::Reference => "reference",
+            DataKind::Series => "series",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "signal" => Some(DataKind::Signal),
+            "track" => Some(DataKind::Track),
+            "reference" => Some(DataKind::Reference),
+            "series" => Some(DataKind::Series),
+            _ => None,
+        }
+    }
+}
+
 /// Whether an event's `timestamp` is the provider's event time or our fetch time.
 /// Added in the Rust rewrite so consumers can tell event time from fetch time without guessing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +179,8 @@ pub struct OmniEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<String>,
     pub event_type: String,
+    #[serde(default)]
+    pub kind: DataKind,
     #[serde(default = "empty_metadata")]
     pub metadata: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,6 +211,7 @@ impl OmniEvent {
             source_timestamp: None,
             fetched_at: None,
             event_type: event_type.to_string(),
+            kind: DataKind::Signal,
             metadata: empty_metadata(),
             provenance: None,
         }
@@ -291,6 +330,36 @@ pub struct SweepResult {
     pub error_sources: usize,
 }
 
+/// Parse a provider timestamp (RFC 3339) into UTC.
+pub fn parse_utc(raw: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw.trim())
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
+}
+
+/// True when the event carries a provider time older than `max_age_ms`. Events stamped with
+/// fetch time (no provider time) or with unparseable times are never treated as stale here.
+pub fn is_stale(event: &OmniEvent, max_age_ms: u64, now: DateTime<Utc>) -> bool {
+    let Some(ts) = event.source_timestamp.as_deref().and_then(parse_utc) else {
+        return false;
+    };
+    (now - ts).num_milliseconds() > max_age_ms as i64
+}
+
+/// Drop stale events in place; returns how many were removed.
+pub fn retain_fresh(
+    events: &mut Vec<OmniEvent>,
+    max_age_ms: Option<u64>,
+    now: DateTime<Utc>,
+) -> usize {
+    let Some(max_age_ms) = max_age_ms else {
+        return 0;
+    };
+    let before = events.len();
+    events.retain(|e| !is_stale(e, max_age_ms, now));
+    before - events.len()
+}
+
 /// Normalize an adapter event exactly once at the sweep boundary: fill the fetch time,
 /// attach provenance and apply the documented confidence penalties.
 pub fn normalize_event(
@@ -318,8 +387,16 @@ pub fn normalize_event(
     } else {
         TimestampBasis::Fetch
     };
+    // Reference layers are context, not incidents: they never carry an alarm level.
+    let severity = if adapter.kind == DataKind::Reference {
+        Severity::Minor
+    } else {
+        raw.severity
+    };
     OmniEvent {
         timestamp,
+        severity,
+        kind: adapter.kind,
         fetched_at: Some(fetched_iso.clone()),
         source_timestamp: source_timestamp.clone(),
         provenance: Some(EventProvenance {

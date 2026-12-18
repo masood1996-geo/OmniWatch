@@ -201,10 +201,21 @@ pub fn gdacs_alert_to_severity(level: Option<&str>) -> Severity {
     }
 }
 
+/// GDACS reports `iscurrent` as "true"/"false" (string) or a boolean. Missing means current.
+pub fn gdacs_is_current(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => !s.eq_ignore_ascii_case("false"),
+        _ => true,
+    }
+}
+
 pub async fn volcanoes(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
     let payload = get_json(
         &ctx,
-        "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?eventlist=EQ,TC,FL,VO,DR,WF&limit=40",
+        // EVENTS4APP is GDACS's own list of *current* events; SEARCH without a date range
+        // returned Red alerts from months or years ago.
+        "https://www.gdacs.org/gdacsapi/api/events/geteventlist/EVENTS4APP",
         &[("Accept", "application/json")],
         15_000,
     )
@@ -216,6 +227,9 @@ pub async fn volcanoes(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
     let mut events = Vec::new();
     for feature in features {
         let props = feature.get("properties").unwrap_or(&Value::Null);
+        if !gdacs_is_current(props.get("iscurrent")) {
+            continue;
+        }
         let coords = feature
             .get("geometry")
             .and_then(|g| g.get("coordinates"))
@@ -254,7 +268,7 @@ pub async fn volcanoes(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         events.push(
             OmniEvent::new(
                 format!("gdacs-{gdacs_type}-{event_id}"),
-                "gdacs-volcano",
+                "gdacs",
                 title,
                 gdacs_alert_to_severity(vstr(props, "alertlevel")),
                 event_type,
@@ -267,6 +281,8 @@ pub async fn volcanoes(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
                 "eventName": props.get("eventname"),
                 "country": props.get("country"),
                 "glide": props.get("glide"),
+                "fromDate": to_iso(props.get("fromdate")),
+                "toDate": to_iso(props.get("todate")),
                 "url": url,
                 "source": "GDACS Global Disaster Alert and Coordination System (EC JRC)",
             })),
@@ -521,16 +537,31 @@ pub fn cpm_to_severity(cpm: f64) -> Severity {
 }
 
 pub async fn safecast(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
-    let data = get_json(
-        &ctx,
-        "https://api.safecast.org/en-US/measurements.json?order=created_at+desc&per_page=100",
-        &[("Accept", "application/json")],
-        12_000,
-    )
-    .await?;
-    let measurements = data
+    // `order=created_at` sorts by *upload* time, so bulk uploads of years-old logs used to
+    // surface as "live" readings. Bound by capture time instead.
+    let since = (ctx.now - chrono::Duration::hours(24))
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string();
+    let url = format!(
+        "https://api.safecast.org/en-US/measurements.json?captured_after={since}&order=captured_at+desc&per_page=200"
+    );
+    let data = get_json(&ctx, &url, &[("Accept", "application/json")], 12_000).await?;
+    let mut measurements: Vec<&Value> = data
         .as_array()
-        .ok_or_else(|| anyhow::anyhow!("Safecast returned unexpected payload"))?;
+        .ok_or_else(|| anyhow::anyhow!("Safecast returned unexpected payload"))?
+        .iter()
+        .filter(|m| {
+            vstr(m, "unit")
+                .map(|u| u.eq_ignore_ascii_case("cpm"))
+                .unwrap_or(true)
+        })
+        .collect();
+    // Newest first, so de-duplication below keeps each location's latest reading.
+    measurements.sort_by(|a, b| {
+        let ta = to_iso(a.get("captured_at")).unwrap_or_default();
+        let tb = to_iso(b.get("captured_at")).unwrap_or_default();
+        tb.cmp(&ta)
+    });
     let mut events = Vec::new();
     let mut seen = HashSet::new();
     for m in measurements {
@@ -544,7 +575,10 @@ pub async fn safecast(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         let Some(cpm) = vnum(m, "value").filter(|v| v.is_finite()) else {
             continue;
         };
-        let captured = to_iso(m.get("captured_at"));
+        let Some(captured) = to_iso(m.get("captured_at")) else {
+            continue;
+        };
+        let captured = Some(captured);
         let id = match m.get("id") {
             Some(id) => id
                 .as_str()
@@ -602,6 +636,14 @@ mod tests {
         assert_eq!(gdacs_alert_to_severity(None), Severity::Moderate);
         assert_eq!(noaa_severity(Some("Extreme")), Severity::Critical);
         assert_eq!(noaa_severity(None), Severity::Minor);
+    }
+
+    #[test]
+    fn gdacs_currency_flag() {
+        assert!(gdacs_is_current(Some(&json!("true"))));
+        assert!(!gdacs_is_current(Some(&json!("false"))));
+        assert!(!gdacs_is_current(Some(&json!(false))));
+        assert!(gdacs_is_current(None));
     }
 
     #[test]

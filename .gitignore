@@ -17,3 +17,6 @@ coverage/
 *.db-shm
 .DS_Store
 *.tsbuildinfo
+
+# Cloudflare tunnel token (server only)
+.tunnel.env

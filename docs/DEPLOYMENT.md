@@ -141,6 +141,29 @@ point `HISTORY_DB_PATH` at a writable persistent directory. Put Caddy/nginx in f
 set `TRUST_PROXY=1`, set `CORS_ORIGIN` to your dashboard origin if it is served separately,
 and optionally `HSTS=true`.
 
+## Production on a VPS (Cloudflare tunnel)
+
+`compose.prod.yml` binds the app to `127.0.0.1:7860` and publishes it through a
+`cloudflared` tunnel (token in `.tunnel.env`, never committed; the image is pinned, so bump
+it deliberately). `deploy.sh` fast-forwards `master`, rebuilds and restarts.
+
+## Backups
+
+The history DB (`omniwatch-data` volume) is the instance's long-term value. Back it up
+nightly with the SQLite online-backup API (safe while the server writes):
+
+```bash
+apt-get install -y sqlite3
+install -m 700 /opt/omniwatch/scripts/backup-db.sh /usr/local/sbin/omniwatch-backup.sh
+echo '40 3 * * * root /usr/local/sbin/omniwatch-backup.sh >>/var/log/omniwatch-backup.log 2>&1' \
+  > /etc/cron.d/omniwatch-backup
+```
+
+Snapshots land in `/var/backups/omniwatch` (14 days kept). Set `OMNIWATCH_RCLONE_REMOTE`
+(ideally an `rclone crypt` remote) in the cron line to also copy each snapshot offsite.
+Restore: stop the container, `gunzip` a snapshot over `omniwatch.db` in the volume
+(delete any `-wal`/`-shm` files), start the container.
+
 ## Troubleshooting
 
 | Symptom | Check |

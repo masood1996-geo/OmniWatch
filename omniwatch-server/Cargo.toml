@@ -1,6 +1,6 @@
 [package]
 name = "omniwatch-server"
-version = "3.0.0"
+version = "3.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "OmniWatch API server (Rust): provenance-tracked OSINT sweep pipeline with history, alerts, SSE and live tracking"

@@ -11,7 +11,7 @@ pub mod transport;
 
 use crate::config::Config;
 use crate::live::SharedClients;
-use crate::model::{FetchClass, OmniEvent};
+use crate::model::{DataKind, FetchClass, OmniEvent};
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use serde::Serialize;
@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 pub const MINUTE_MS: u64 = 60_000;
 pub const HOUR_MS: u64 = 60 * MINUTE_MS;
+pub const DAY_MS: u64 = 24 * HOUR_MS;
 
 #[derive(Clone)]
 pub struct AdapterCtx {
@@ -43,6 +44,10 @@ pub struct AdapterMeta {
     pub missing_keys: Vec<String>,
     pub disabled_reason: Option<String>,
     pub notes: Option<String>,
+    /// What the adapter's rows are (signal / track / reference / series).
+    pub kind: DataKind,
+    /// Rows whose provider time is older than this are dropped at the sweep boundary.
+    pub max_age_ms: Option<u64>,
 }
 
 impl AdapterMeta {
@@ -61,6 +66,8 @@ impl AdapterMeta {
             missing_keys: Vec::new(),
             disabled_reason: None,
             notes: None,
+            kind: DataKind::Signal,
+            max_age_ms: None,
         }
     }
 
@@ -140,6 +147,8 @@ impl Adapter {
             missing_keys: self.meta.missing_keys.clone(),
             disabled_reason: self.meta.disabled_reason.clone(),
             notes: self.meta.notes.clone(),
+            kind: self.meta.kind,
+            max_age_ms: self.meta.max_age_ms,
         }
     }
 }
@@ -162,6 +171,9 @@ pub struct AdapterView {
     pub disabled_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    pub kind: DataKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_age_ms: Option<u64>,
 }
 
 pub async fn disabled_source(_ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
