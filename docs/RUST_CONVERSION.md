@@ -272,4 +272,4 @@ static fake adapters).
 - External provider contracts were ported from the v2 implementations verified 2026-09-27;
   the live smoke run confirmed the process but not every adapter (keys absent on this host
   for several). Parser fixes are unit-tested, not integration-tested against live APIs.
-- No external security audit or `cargo audit` was run in this session.
+- No external security audit or `cargo audit` has been run yet.
