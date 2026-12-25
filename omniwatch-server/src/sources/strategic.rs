@@ -67,7 +67,12 @@ pub async fn gdelt(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
         match get_json(&ctx, &url, &[], 12_000).await {
             Ok(payload) => return Ok(normalize_gdelt_articles(&payload, ctx.now)),
             Err(err) => {
-                last_error = Some(err.to_string());
+                let msg = err.to_string();
+                let rate_limited = msg.contains("HTTP 429");
+                last_error = Some(msg);
+                if rate_limited {
+                    break;
+                }
                 if attempt == 0 {
                     tokio::time::sleep(Duration::from_millis(1500)).await;
                 }

@@ -36,6 +36,7 @@ fn key_present(cfg: &Config, name: &str) -> bool {
         "REDDIT_CLIENT_ID" => !cfg.keys.reddit_client_id.is_empty(),
         "REDDIT_CLIENT_SECRET" => !cfg.keys.reddit_client_secret.is_empty(),
         "PATENTSVIEW_API_KEY" => !cfg.keys.patentsview.is_empty(),
+        "RELIEFWEB_APPNAME" => !cfg.keys.reliefweb_appname.is_empty(),
         _ => false,
     }
 }
@@ -226,8 +227,8 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
                 .license("GDELT terms of use (attribution)")
                 .attribution("The GDELT Project")
                 .confidence(0.65)
-                .refresh_ms(15 * MINUTE_MS)
-                .notes("DOC 2.0 headlines only; GDELT GEO API returns 404 as of 2026-09-27, no coordinates emitted"),
+                .refresh_ms(60 * MINUTE_MS)
+                .notes("DOC 2.0 headlines (60-min cadence to respect rate limits); GDELT GEO API returns 404 as of 2026-09-27, no coordinates emitted"),
             strategic::gdelt
         ),
         adapter!(
@@ -570,12 +571,23 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
             society::who
         ),
         adapter!(
-            AdapterMeta::new("reliefweb", "ReliefWeb Humanitarian", 6, FetchClass::Live)
-                .provider("ReliefWeb (UN OCHA)")
-                .license("CC BY 4.0 (ReliefWeb)")
-                .attribution("ReliefWeb / UN OCHA and report providers")
-                .confidence(0.85)
-                .refresh_ms(30 * MINUTE_MS),
+            AdapterMeta::new(
+                "reliefweb",
+                "ReliefWeb Humanitarian",
+                6,
+                if !k.reliefweb_appname.is_empty() {
+                    FetchClass::Live
+                } else {
+                    FetchClass::Disabled
+                }
+            )
+            .provider("ReliefWeb (UN OCHA)")
+            .license("CC BY 4.0 (ReliefWeb)")
+            .attribution("ReliefWeb / UN OCHA and report providers")
+            .confidence(0.85)
+            .refresh_ms(30 * MINUTE_MS)
+            .requires(&["RELIEFWEB_APPNAME"])
+            .disabled_reason("ReliefWeb v1 retired (410) and RSS is gated by AWS WAF; register a free RELIEFWEB_APPNAME for the official v2 API"),
             society::reliefweb
         ),
         adapter!(
