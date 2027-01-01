@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { fetchEvents, fetchHealth, fetchLiveTracks, apiSourceLink, streamUrl } from '../lib/api';
 import { LAYER_DEFS } from '../lib/layers';
@@ -34,6 +34,7 @@ export default function OmniWatchDashboard() {
   const [sources, setSources] = useState<SourceStatusMap>({});
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [lastUpdate, setLastUpdate] = useState('');
+  const lastUpdateRef = useRef('');
   const [sweepDurationMs, setSweepDurationMs] = useState(0);
   const [refreshIntervalMs, setRefreshIntervalMs] = useState(15 * 60 * 1000);
   const [loading, setLoading] = useState(true);
@@ -65,6 +66,7 @@ export default function OmniWatchDashboard() {
       setEvents(data.events || []);
       setSources(data.sources || {});
       setLastUpdate(data.timestamp);
+      lastUpdateRef.current = data.timestamp;
       setSweepDurationMs(data.sweepDurationMs || 0);
       if (data.refreshIntervalMs) setRefreshIntervalMs(data.refreshIntervalMs);
       setNowMs(Date.now());
@@ -112,6 +114,7 @@ export default function OmniWatchDashboard() {
   useEffect(() => {
     let source: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let sweepTimer: ReturnType<typeof setTimeout> | undefined;
     function connect() {
       source = new EventSource(streamUrl());
       source.onopen = () => setSseConnected(true);
@@ -121,8 +124,15 @@ export default function OmniWatchDashboard() {
           if (data.type === 'connected') setSseConnected(true);
           if (data.type === 'sweep_complete') {
             setSseConnected(true);
-            void loadEvents();
-            void loadHealth();
+            if (typeof data.timestamp === 'string' && data.timestamp === lastUpdateRef.current) {
+              return;
+            }
+            if (sweepTimer) clearTimeout(sweepTimer);
+            sweepTimer = setTimeout(() => {
+              sweepTimer = undefined;
+              void loadEvents();
+              void loadHealth();
+            }, 250);
           }
         } catch { /* ignore malformed frames */ }
       };
@@ -137,6 +147,7 @@ export default function OmniWatchDashboard() {
     return () => {
       source?.close();
       if (retry) clearTimeout(retry);
+      if (sweepTimer) clearTimeout(sweepTimer);
     };
   }, [loadEvents, loadHealth]);
 

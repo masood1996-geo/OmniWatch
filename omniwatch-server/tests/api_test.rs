@@ -502,6 +502,89 @@ async fn sse_stream_replays_ring_and_headers() {
 }
 
 #[tokio::test]
+async fn sse_stream_skips_replay_without_last_event_id_and_coalesces_sweeps() {
+    use futures_util::StreamExt;
+    let app = build_app(&[]).await;
+    for i in 0..5 {
+        app.ctx.hub.broadcast(&json!({
+            "type": "sweep_complete",
+            "seq": i,
+        }));
+    }
+    app.ctx
+        .hub
+        .broadcast(&json!({"type": "test_frame", "n": 42}));
+    let head_id = app.ctx.hub.last_id();
+
+    // Fresh connect without Last-Event-ID: no replay, cursor set to current head.
+    let fresh_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/stream")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let fresh_res = app.router.clone().oneshot(fresh_req).await.unwrap();
+    let mut fresh_stream = fresh_res.into_body().into_data_stream();
+    let first_chunk = tokio::time::timeout(Duration::from_secs(2), fresh_stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let first_text = String::from_utf8_lossy(&first_chunk).into_owned();
+    assert!(first_text.contains(&format!("id: {head_id}\n")), "got: {first_text}");
+    assert!(first_text.contains("\"replay\":false"), "got: {first_text}");
+    assert!(first_text.contains("\"replayed\":0"), "got: {first_text}");
+    assert!(!first_text.contains("sweep_complete"), "got: {first_text}");
+    let extra = tokio::time::timeout(Duration::from_millis(150), fresh_stream.next()).await;
+    assert!(extra.is_err(), "fresh connect must not replay buffered frames");
+
+    // Reconnect with Last-Event-ID: 0 coalesces all sweep_complete frames into the newest one.
+    let replay_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/stream")
+        .header("last-event-id", "0")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let replay_res = app.router.clone().oneshot(replay_req).await.unwrap();
+    let mut replay_stream = replay_res.into_body().into_data_stream();
+    let mut replay_text = String::new();
+    for _ in 0..8 {
+        let chunk = tokio::time::timeout(Duration::from_secs(2), replay_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        replay_text.push_str(&String::from_utf8_lossy(&chunk));
+        if replay_text.contains("test_frame") {
+            break;
+        }
+    }
+    assert!(replay_text.contains("\"replay\":true"), "got: {replay_text}");
+    assert!(replay_text.contains("\"replayed\":2"), "got: {replay_text}");
+    assert_eq!(replay_text.matches("sweep_complete").count(), 1, "got: {replay_text}");
+    assert!(replay_text.contains("\"seq\":4"), "got: {replay_text}");
+    assert!(replay_text.contains("test_frame"), "got: {replay_text}");
+
+    // Stale Last-Event-ID ahead of head (e.g. after server restart) resets cleanly without replay.
+    let stale_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/stream")
+        .header("last-event-id", "999999")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let stale_res = app.router.clone().oneshot(stale_req).await.unwrap();
+    let mut stale_stream = stale_res.into_body().into_data_stream();
+    let stale_chunk = tokio::time::timeout(Duration::from_secs(2), stale_stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let stale_text = String::from_utf8_lossy(&stale_chunk).into_owned();
+    assert!(stale_text.contains(&format!("id: {head_id}\n")), "got: {stale_text}");
+    assert!(stale_text.contains("\"replay\":false"), "got: {stale_text}");
+    assert!(stale_text.contains("\"replayed\":0"), "got: {stale_text}");
+}
+
+#[tokio::test]
 async fn insecure_admin_rejected_and_unknown_methods_json() {
     let app = build_app(&[]).await;
     let (status, _, _) = post(

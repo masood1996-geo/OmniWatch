@@ -939,6 +939,34 @@ pub async fn get_client_errors(State(ctx): State<Arc<AppContext>>) -> Json<Value
 // SSE
 // ---------------------------------------------------------------------------
 
+fn coalesce_replay(
+    messages: Vec<Arc<crate::sse::SseMessage>>,
+) -> Vec<Arc<crate::sse::SseMessage>> {
+    // Only the newest sweep_complete matters because /api/events returns the latest sweep.
+    // Replaying a full ring of old sweep_complete frames causes clients to stampede /api/events.
+    let is_sweep: Vec<bool> = messages
+        .iter()
+        .map(|m| {
+            serde_json::from_str::<Value>(&m.data)
+                .ok()
+                .and_then(|v| {
+                    v.get("type")
+                        .and_then(Value::as_str)
+                        .map(|t| t == "sweep_complete")
+                })
+                .unwrap_or(false)
+        })
+        .collect();
+    let last_sweep_idx = is_sweep.iter().rposition(|flag| *flag);
+    messages
+        .into_iter()
+        .zip(is_sweep)
+        .enumerate()
+        .filter(|(idx, (_, flag))| !flag || Some(*idx) == last_sweep_idx)
+        .map(|(_, (m, _))| m)
+        .collect()
+}
+
 pub async fn stream(State(ctx): State<Arc<AppContext>>, headers: HeaderMap) -> Response {
     let Some(guard) = ctx.hub.try_acquire_client() else {
         return ApiError::new(
@@ -952,25 +980,40 @@ pub async fn stream(State(ctx): State<Arc<AppContext>>, headers: HeaderMap) -> R
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
+    // Subscribe before reading last_id/replay so broadcasts in between are not missed.
     let mut subscription = ctx.hub.subscribe();
-    let replay = ctx.hub.replay_after(last_event_id);
+    let current_id = ctx.hub.last_id();
+    // Fresh connections (and stale ids from before a server restart) start at the head
+    // instead of replaying up to RING_CAPACITY old sweep_complete frames.
+    let replay_cursor = last_event_id.filter(|id| *id <= current_id);
+    let is_replay = replay_cursor.is_some();
+    let replay = match replay_cursor {
+        Some(id) => coalesce_replay(ctx.hub.replay_after(Some(id))),
+        None => Vec::new(),
+    };
     let replayed = replay.len();
+    let initial_last_sent = replay_cursor.unwrap_or(current_id);
     let shutdown = ctx.shutdown.clone();
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(64);
     tokio::spawn(async move {
         let _guard = guard;
+        let id_line = if replay.is_empty() {
+            format!("id: {initial_last_sent}\n")
+        } else {
+            String::new()
+        };
         let connected = format!(
-            "retry: 5000\ndata: {}\n\n",
+            "{id_line}retry: 5000\ndata: {}\n\n",
             json!({
                 "type": "connected",
-                "replay": last_event_id.is_some(),
+                "replay": is_replay,
                 "replayed": replayed,
             })
         );
         if tx.send(Ok(Bytes::from(connected))).await.is_err() {
             return;
         }
-        let mut last_sent = last_event_id.unwrap_or(0);
+        let mut last_sent = initial_last_sent;
         for message in replay {
             if message.id <= last_sent {
                 continue;
