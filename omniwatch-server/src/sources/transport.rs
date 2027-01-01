@@ -9,7 +9,6 @@ use anyhow::{anyhow, bail};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::time::Duration;
 
 // ---------------------------------------------------------------------------
 // adsb.lol (+ adsb.fi fallback)
@@ -511,115 +510,12 @@ pub async fn celestrak(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
 // AISStream (general + carrier MMSI-filtered clients)
 // ---------------------------------------------------------------------------
 
-pub async fn maritime(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
-    if ctx.cfg.aisstream.api_key.is_empty() {
-        bail!("AISSTREAM_API_KEY not set");
-    }
-    let Some(client) = ctx.clients.ais.ensure_general(&ctx.cfg) else {
-        bail!("AIS client unavailable");
-    };
-    let ttl = ctx.cfg.aisstream.snapshot_ttl_ms as i64;
-    let now_ms = Utc::now().timestamp_millis();
-    let mut positions = client.snapshot(now_ms, ttl, 200);
-    if positions.is_empty() {
-        for _ in 0..8 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            positions = client.snapshot(Utc::now().timestamp_millis(), ttl, 200);
-            if !positions.is_empty() {
-                break;
-            }
-        }
-    }
-    let events = positions
-        .into_iter()
-        .take(120)
-        .filter_map(|p| {
-            let coordinates = valid_coord(p.lon, p.lat)?;
-            let timestamp = p
-                .time_utc
-                .as_deref()
-                .and_then(parse_time_str)
-                .unwrap_or_else(|| {
-                    iso(DateTime::from_timestamp_millis(p.received_at).unwrap_or(ctx.now))
-                });
-            Some(
-                OmniEvent::new(
-                    format!("maritime-{}", p.mmsi),
-                    "aisstream",
-                    format!(
-                        "Vessel {} (MMSI {})",
-                        if p.name.is_empty() { &p.mmsi } else { &p.name },
-                        p.mmsi
-                    ),
-                    Severity::Minor,
-                    "maritime",
-                )
-                .coords(Some(coordinates))
-                .source_time(Some(timestamp))
-                .meta(json!({
-                    "sog": p.sog,
-                    "cog": p.cog,
-                    "trueHeading": p.heading,
-                    "navStatus": p.nav_status,
-                    "snapshotAgeSeconds": ((Utc::now().timestamp_millis() - p.received_at).max(0) + 500) / 1000,
-                }))
-            )
-        })
-        .collect();
-    Ok(events)
+pub async fn maritime(_ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
+    bail!("AISStream.io permanently shut down on 2026-12-31; live vessel WebSocket feed is unavailable");
 }
 
-pub async fn carriers(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
-    if ctx.cfg.aisstream.api_key.is_empty() {
-        bail!("Disabled: requires AISSTREAM_API_KEY and CARRIER_MMSIS (verified MMSI list)");
-    }
-    if ctx.cfg.features.carrier_mmsis.is_empty() {
-        bail!("Disabled: no verified MMSI list configured. Set CARRIER_MMSIS to track specific hulls via AIS; positions are shown only when a vessel is broadcasting.");
-    }
-    let Some(client) = ctx.clients.ais.ensure_carrier(&ctx.cfg) else {
-        bail!("Disabled: AIS client unavailable");
-    };
-    let ttl = ctx.cfg.aisstream.snapshot_ttl_ms as i64;
-    let mut positions = client.snapshot(Utc::now().timestamp_millis(), ttl, 50);
-    if positions.is_empty() {
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        positions = client.snapshot(Utc::now().timestamp_millis(), ttl, 50);
-    }
-    let events = positions
-        .into_iter()
-        .filter_map(|p| {
-            let coordinates = valid_coord(p.lon, p.lat)?;
-            let timestamp = p.time_utc.clone().unwrap_or_else(|| {
-                iso(DateTime::from_timestamp_millis(p.received_at).unwrap_or(ctx.now))
-            });
-            Some(
-                OmniEvent::new(
-                    format!("carrier-{}", p.mmsi),
-                    "carrier-ais",
-                    format!(
-                        "⚓ {}",
-                        if p.name.is_empty() {
-                            format!("Vessel MMSI {}", p.mmsi)
-                        } else {
-                            p.name.clone()
-                        }
-                    ),
-                    Severity::Major,
-                    "maritime",
-                )
-                .coords(Some(coordinates))
-                .source_time(Some(timestamp))
-                .meta(json!({
-                    "mmsi": p.mmsi,
-                    "sog": p.sog,
-                    "cog": p.cog,
-                    "navStatus": p.nav_status,
-                    "note": "AIS position; reported only when the vessel is transmitting",
-                })),
-            )
-        })
-        .collect();
-    Ok(events)
+pub async fn carriers(_ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
+    bail!("AISStream.io permanently shut down on 2026-12-31; live carrier WebSocket feed is unavailable");
 }
 
 // ---------------------------------------------------------------------------

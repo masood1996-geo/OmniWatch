@@ -4,17 +4,20 @@ use super::helpers::*;
 use super::AdapterCtx;
 use crate::model::{iso, OmniEvent, Severity};
 use anyhow::{anyhow, bail};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
+use flate2::read::DeflateDecoder;
 use futures_util::future::join_all;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::Read;
 use std::time::Duration;
 
 // ---------------------------------------------------------------------------
-// GDELT DOC 2.0
+// GDELT 2.0 (Events 15-min export; DOC API helper retained for compatibility)
 // ---------------------------------------------------------------------------
 
-const GDELT_DOC_API: &str = "https://api.gdeltproject.org/api/v2/doc/doc";
-const GDELT_QUERY: &str = "(military OR conflict OR attack OR troops) sourcelang:english";
+const GDELT_LASTUPDATE_URL: &str = "https://data.gdeltproject.org/gdeltv2/lastupdate.txt";
+const GDELT_EXPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub fn parse_gdelt_date(value: Option<&Value>) -> Option<String> {
     let s = value?.as_str()?;
@@ -57,32 +60,181 @@ pub fn normalize_gdelt_articles(payload: &Value, now: DateTime<Utc>) -> Vec<Omni
     events
 }
 
-pub async fn gdelt(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
-    let url = format!(
-        "{GDELT_DOC_API}?query={}&mode=artlist&maxrecords=50&format=json&sort=datedesc",
-        urlencoding::encode(GDELT_QUERY)
-    );
-    let mut last_error: Option<String> = None;
-    for attempt in 0..2u64 {
-        match get_json(&ctx, &url, &[], 12_000).await {
-            Ok(payload) => return Ok(normalize_gdelt_articles(&payload, ctx.now)),
-            Err(err) => {
-                let msg = err.to_string();
-                let rate_limited = msg.contains("HTTP 429");
-                last_error = Some(msg);
-                if rate_limited {
-                    break;
-                }
-                if attempt == 0 {
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
-                }
+pub fn extract_first_zip_entry(bytes: &[u8], max_bytes: usize) -> anyhow::Result<Vec<u8>> {
+    if bytes.len() < 30 || &bytes[..4] != b"PK\x03\x04" {
+        bail!("invalid zip header");
+    }
+    let flags = u16::from_le_bytes([bytes[6], bytes[7]]);
+    let method = u16::from_le_bytes([bytes[8], bytes[9]]);
+    let comp_size = u32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]) as usize;
+    let name_len = u16::from_le_bytes([bytes[26], bytes[27]]) as usize;
+    let extra_len = u16::from_le_bytes([bytes[28], bytes[29]]) as usize;
+    let data_start = 30usize
+        .checked_add(name_len)
+        .and_then(|n| n.checked_add(extra_len))
+        .ok_or_else(|| anyhow!("zip header overflow"))?;
+    if data_start > bytes.len() {
+        bail!("truncated zip entry");
+    }
+    let has_descriptor = flags & 0x0008 != 0;
+    let payload = if has_descriptor || comp_size == 0 {
+        &bytes[data_start..]
+    } else {
+        let data_end = data_start
+            .checked_add(comp_size)
+            .ok_or_else(|| anyhow!("zip size overflow"))?;
+        if data_end > bytes.len() {
+            bail!("truncated zip payload");
+        }
+        &bytes[data_start..data_end]
+    };
+    let mut out = Vec::new();
+    match method {
+        0 => {
+            if has_descriptor || payload.len() > max_bytes {
+                bail!("unsupported or oversized stored zip entry");
+            }
+            out.extend_from_slice(payload);
+        }
+        8 => {
+            let decoder = DeflateDecoder::new(payload);
+            decoder
+                .take(max_bytes as u64 + 1)
+                .read_to_end(&mut out)
+                .map_err(|e| anyhow!("deflate error: {e}"))?;
+            if out.len() > max_bytes {
+                bail!("zip entry exceeded max size");
+            }
+        }
+        other => bail!("unsupported zip compression method {other}"),
+    }
+    Ok(out)
+}
+
+fn parse_gdelt_export_url(lastupdate: &str) -> anyhow::Result<String> {
+    let raw = lastupdate
+        .lines()
+        .find_map(|line| {
+            let url = line.split_whitespace().nth(2)?;
+            url.ends_with(".export.CSV.zip").then_some(url)
+        })
+        .ok_or_else(|| anyhow!("GDELT lastupdate.txt missing export.CSV.zip entry"))?;
+    let https = if let Some(rest) = raw.strip_prefix("http://") {
+        format!("https://{rest}")
+    } else {
+        raw.to_string()
+    };
+    let host_ok = reqwest::Url::parse(&https)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("data.gdeltproject.org")))
+        .unwrap_or(false);
+    if !host_ok {
+        bail!("unexpected GDELT export host");
+    }
+    Ok(https)
+}
+
+fn parse_gdelt_sqldate(raw: &str) -> Option<NaiveDate> {
+    if raw.len() == 8 {
+        NaiveDate::parse_from_str(raw, "%Y%m%d").ok()
+    } else {
+        None
+    }
+}
+
+fn parse_gdelt_dateadded(raw: &str) -> Option<String> {
+    if raw.len() == 14 {
+        chrono::NaiveDateTime::parse_from_str(raw, "%Y%m%d%H%M%S")
+            .ok()
+            .map(|naive| iso(DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)))
+    } else {
+        None
+    }
+}
+
+pub fn parse_gdelt_export_csv(tsv: &str, now: DateTime<Utc>) -> Vec<OmniEvent> {
+    let today = now.date_naive();
+    let mut best_by_url: HashMap<String, (u64, OmniEvent)> = HashMap::new();
+    for line in tsv.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 61 {
+            continue;
+        }
+        let root_code = cols[28].trim();
+        let (label, severity) = match root_code {
+            "20" => ("Mass violence", Severity::Critical),
+            "19" => ("Armed conflict", Severity::Major),
+            "18" => ("Assault", Severity::Major),
+            _ => continue,
+        };
+        let url = cols[60].trim();
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            continue;
+        }
+        let sqldate_raw = cols[1].trim();
+        if let Some(sqldate) = parse_gdelt_sqldate(sqldate_raw) {
+            let age_days = (today - sqldate).num_days();
+            if age_days > 7 || age_days < -1 {
+                continue;
+            }
+        }
+        let event_id = cols[0].trim();
+        let actor1 = cols[6].trim().replace('\u{fffd}', "");
+        let actor2 = cols[16].trim().replace('\u{fffd}', "");
+        let location = cols[52].trim().replace('\u{fffd}', "");
+        let event_code = cols[26].trim();
+        let mentions = cols[31].trim().parse::<u64>().unwrap_or(0);
+        let lat = cols[56].trim().parse::<f64>().ok();
+        let lon = cols[57].trim().parse::<f64>().ok();
+        let coords = match (lon, lat) {
+            (Some(x), Some(y)) => valid_coord(x, y),
+            _ => None,
+        };
+        let date_added = parse_gdelt_dateadded(cols[59].trim()).unwrap_or_else(|| iso(now));
+        let actors = match (actor1.is_empty(), actor2.is_empty()) {
+            (false, false) => format!("{actor1} / {actor2}"),
+            (false, true) => actor1,
+            (true, false) => actor2,
+            (true, true) => String::new(),
+        };
+        let title = match (actors.is_empty(), location.is_empty()) {
+            (false, false) => format!("{label}: {actors} ({location})"),
+            (false, true) => format!("{label}: {actors}"),
+            (true, false) => format!("{label}: {location}"),
+            (true, true) => label.to_string(),
+        };
+        let id = hash_id(&[event_id, url]);
+        let ev = OmniEvent::new(format!("gdelt-{id}"), "gdelt", title, severity, "conflict")
+            .coords(coords)
+            .source_time(Some(date_added))
+            .meta(json!({
+                "url": url,
+                "eventId": event_id,
+                "cameoCode": event_code,
+                "rootCode": root_code,
+                "mentions": mentions,
+                "location": location,
+                "note": "GDELT 2.0 Events 15-min export (CAMEO conflict root codes 18-20)",
+            }));
+        match best_by_url.get(url) {
+            Some((prev_mentions, _)) if *prev_mentions >= mentions => {}
+            _ => {
+                best_by_url.insert(url.to_string(), (mentions, ev));
             }
         }
     }
-    bail!(
-        "GDELT DOC API unavailable after retries: {}",
-        last_error.unwrap_or_else(|| "unknown error".to_string())
-    )
+    let mut ranked: Vec<(u64, OmniEvent)> = best_by_url.into_values().collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    ranked.into_iter().take(50).map(|(_, ev)| ev).collect()
+}
+
+pub async fn gdelt(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
+    let lastupdate = get_text(&ctx, GDELT_LASTUPDATE_URL, &[], 15_000).await?;
+    let export_url = parse_gdelt_export_url(&lastupdate)?;
+    let zip_bytes = get_bytes(&ctx, &export_url, &[], 20_000).await?;
+    let csv_bytes = extract_first_zip_entry(&zip_bytes, GDELT_EXPORT_MAX_BYTES)?;
+    let tsv = String::from_utf8_lossy(&csv_bytes);
+    Ok(parse_gdelt_export_csv(&tsv, ctx.now))
 }
 
 // ---------------------------------------------------------------------------
@@ -836,6 +988,84 @@ mod tests {
         assert!((c.longitude - (-79.9125)).abs() < 1e-6);
         assert!((c.latitude - 44.271666666).abs() < 1e-6);
         assert!(parse_wkt_point("bad").is_none());
+    }
+
+    #[test]
+    fn gdelt_export_filters_conflict_codes_dates_and_dedupes() {
+        let now = DateTime::parse_from_rfc3339("2027-01-01T20:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let make_row = |id: &str, sqldate: &str, a1: &str, a2: &str, code: &str, root: &str, mentions: &str, loc: &str, lat: &str, lon: &str, added: &str, url: &str| {
+            let mut cols = vec![""; 61];
+            cols[0] = id;
+            cols[1] = sqldate;
+            cols[6] = a1;
+            cols[16] = a2;
+            cols[26] = code;
+            cols[28] = root;
+            cols[31] = mentions;
+            cols[52] = loc;
+            cols[56] = lat;
+            cols[57] = lon;
+            cols[59] = added;
+            cols[60] = url;
+            cols.join("\t")
+        };
+        let tsv = [
+            // Root 19 valid, duplicated URL with higher mentions kept
+            make_row("1", "20270101", "REBELS", "ARMY", "195", "19", "4", "Red Sea", "19.0", "39.5", "20270101200000", "https://example.test/a"),
+            make_row("2", "20270101", "REBELS", "FORCES", "190", "19", "12", "Red Sea", "19.0", "39.5", "20270101200000", "https://example.test/a"),
+            // Root 17 ignored (coerce/arrest noise)
+            make_row("3", "20270101", "POLICE", "BANK", "173", "17", "20", "Dublin", "53.0", "-8.0", "20270101200000", "https://example.test/b"),
+            // Stale SQLDATE ignored
+            make_row("4", "20151112", "ARMY", "", "193", "19", "9", "Australia", "-25.0", "135.0", "20270101200000", "https://example.test/c"),
+            // Root 20 kept as critical
+            make_row("5", "20261231", "MILITIA", "", "200", "20", "3", "Khartoum", "15.5", "32.5", "20270101194500", "https://example.test/d"),
+        ].join("\n");
+        let events = parse_gdelt_export_csv(&tsv, now);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].severity, Severity::Major);
+        assert!(events[0].title.contains("REBELS / FORCES"));
+        assert_eq!(events[0].coordinates.as_ref().unwrap().latitude, 19.0);
+        assert_eq!(events[1].severity, Severity::Critical);
+        assert!(events[1].title.contains("Mass violence"));
+    }
+
+    #[test]
+    fn gdelt_lastupdate_rewrites_to_https_and_checks_host() {
+        let txt = "32224 hash http://data.gdeltproject.org/gdeltv2/20270101200000.export.CSV.zip\n";
+        assert_eq!(
+            parse_gdelt_export_url(txt).unwrap(),
+            "https://data.gdeltproject.org/gdeltv2/20270101200000.export.CSV.zip"
+        );
+        let bad = "1 hash http://evil.example/a.export.CSV.zip\n";
+        assert!(parse_gdelt_export_url(bad).is_err());
+    }
+
+    #[test]
+    fn gdelt_zip_extractor_handles_deflate() {
+        use flate2::write::DeflateEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+        let payload = b"hello gdelt tsv";
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(payload).unwrap();
+        let compressed = enc.finish().unwrap();
+        let name = b"test.CSV";
+        let mut zip = Vec::new();
+        zip.extend_from_slice(b"PK\x03\x04");
+        zip.extend_from_slice(&20u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&8u16.to_le_bytes());
+        zip.extend_from_slice(&[0u8; 8]);
+        zip.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(name);
+        zip.extend_from_slice(&compressed);
+        assert_eq!(extract_first_zip_entry(&zip, 1024).unwrap(), payload);
+        assert!(extract_first_zip_entry(&zip, 4).is_err());
     }
 
     #[test]

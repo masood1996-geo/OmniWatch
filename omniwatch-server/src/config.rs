@@ -228,7 +228,7 @@ impl Config {
         };
         let llm_base_url = explicit_llm_base.unwrap_or_else(|| {
             if llm_provider == "openai" {
-                "https://opencode.ai/zen/go/v1".to_string()
+                "https://opencode.ai/inference/go/openai/v1".to_string()
             } else {
                 ollama_host.clone()
             }

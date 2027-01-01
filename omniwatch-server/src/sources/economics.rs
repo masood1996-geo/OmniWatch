@@ -4,7 +4,7 @@ use super::helpers::*;
 use super::AdapterCtx;
 use crate::model::{iso, Coordinates, OmniEvent, Severity};
 use anyhow::{anyhow, bail};
-use chrono::{Datelike, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use futures_util::future::join_all;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -463,35 +463,43 @@ pub fn parse_treasury_csv(csv: &str) -> Option<TreasuryRow> {
     })
 }
 
+fn treasury_month_candidates(now: DateTime<Utc>) -> [String; 2] {
+    let cur = now.format("%Y%m").to_string();
+    let (py, pm) = if now.month() == 1 {
+        (now.year() - 1, 12)
+    } else {
+        (now.year(), now.month() - 1)
+    };
+    [cur, format!("{py:04}{pm:02}")]
+}
+
 pub async fn us_treasury(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
-    let month = ctx.now.format("%Y%m").to_string();
-    let url = format!(
-        "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/all/{month}?type=daily_treasury_yield_curve&field_tdr_date_value_month={month}"
-    );
-    let mut csv: Option<String> = None;
+    // On the 1st of a month (or holidays/weekends), Treasury has not published the new
+    // month's CSV yet and returns HTTP 404; fall back to the previous month.
     let mut last_error: Option<String> = None;
-    for attempt in 0..2u64 {
+    let mut parsed: Option<TreasuryRow> = None;
+    for month in treasury_month_candidates(ctx.now) {
+        let url = format!(
+            "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/all/{month}?type=daily_treasury_yield_curve&field_tdr_date_value_month={month}"
+        );
         match get_text(&ctx, &url, &[("Accept", "text/csv")], 30_000).await {
-            Ok(text) => {
-                csv = Some(text);
-                break;
-            }
+            Ok(text) => match parse_treasury_csv(&text) {
+                Some(row) => {
+                    parsed = Some(row);
+                    break;
+                }
+                None => last_error = Some(format!("US Treasury CSV for {month} could not be parsed")),
+            },
             Err(err) => {
                 last_error = Some(err.to_string());
-                if attempt == 0 {
-                    tokio::time::sleep(Duration::from_millis(1000)).await;
-                }
             }
         }
     }
-    let Some(csv) = csv else {
+    let Some(parsed) = parsed else {
         bail!(
             "US Treasury CSV request failed: {}",
             last_error.unwrap_or_else(|| "unknown error".to_string())
         );
-    };
-    let Some(parsed) = parse_treasury_csv(&csv) else {
-        bail!("US Treasury CSV could not be parsed");
     };
     let spread = parsed.y10 - parsed.y2;
     let inverted = spread < 0.0;
@@ -585,13 +593,49 @@ pub async fn bls(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
 }
 
 pub async fn comtrade(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
-    let period = ctx.now.year() - 1;
-    let url = format!(
-        "https://comtradeapi.un.org/public/v1/preview/C/A/HS?reporterCode=842&period={period}&cmdCode=TOTAL&flowCode=X"
-    );
-    let data = get_json(&ctx, &url, &[("Accept", "application/json")], 20_000).await?;
-    let Some(row) = varr(&data, "data").first() else {
-        bail!("UN Comtrade preview returned no rows");
+    // Annual trade data for year-1 is typically not published until later in the year;
+    // fall back to year-2 with a short delay to respect Comtrade's preview rate limit.
+    let mut last_err: Option<String> = None;
+    let mut found: Option<(Value, Value)> = None;
+    for (idx, period) in [ctx.now.year() - 1, ctx.now.year() - 2].into_iter().enumerate() {
+        if idx > 0 {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+        }
+        let url = format!(
+            "https://comtradeapi.un.org/public/v1/preview/C/A/HS?reporterCode=842&period={period}&cmdCode=TOTAL&flowCode=X"
+        );
+        let mut attempt_data = None;
+        for attempt in 0..2u64 {
+            match get_json(&ctx, &url, &[("Accept", "application/json")], 20_000).await {
+                Ok(data) => {
+                    attempt_data = Some(data);
+                    break;
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    let rate_limited = msg.contains("HTTP 429");
+                    last_err = Some(msg);
+                    if rate_limited && attempt == 0 {
+                        tokio::time::sleep(Duration::from_millis(2500)).await;
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+        if let Some(data) = attempt_data {
+            if let Some(row) = varr(&data, "data").first().cloned() {
+                found = Some((data, row));
+                break;
+            }
+            last_err = Some(format!("UN Comtrade preview returned no rows for {period}"));
+        }
+    }
+    let Some((data, row)) = found else {
+        bail!(
+            "{}",
+            last_err.unwrap_or_else(|| "UN Comtrade preview returned no rows".to_string())
+        );
     };
     let reporter = row
         .get("reporterCode")
@@ -894,6 +938,18 @@ mod tests {
         assert_eq!(row.y30, 4.40);
         assert!(parse_treasury_csv("nope").is_none());
         assert!(parse_treasury_csv("\"Date\",\"2 Yr\"\n09/26/2026,1").is_none());
+    }
+
+    #[test]
+    fn treasury_month_candidates_wrap_january() {
+        let jan = DateTime::parse_from_rfc3339("2027-01-01T19:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(treasury_month_candidates(jan), ["202701", "202612"]);
+        let mar = DateTime::parse_from_rfc3339("2027-03-01T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(treasury_month_candidates(mar), ["202703", "202702"]);
     }
 
     #[test]

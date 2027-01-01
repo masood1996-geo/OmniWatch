@@ -456,7 +456,7 @@ async fn live_tracking_explains_disabled_classes() {
     assert!(body["status"]["vessels"]["note"]
         .as_str()
         .unwrap()
-        .contains("AISSTREAM_API_KEY"));
+        .contains("shut down"));
 }
 
 #[tokio::test]

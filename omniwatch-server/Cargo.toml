@@ -23,6 +23,7 @@ base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 csv = "1"
 dotenvy = "0.15"
+flate2 = "1"
 futures-util = "0.3"
 hex = "0.4"
 http-body-util = "0.1"

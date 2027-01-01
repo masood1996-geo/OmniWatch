@@ -114,7 +114,6 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
     } else {
         "OpenSky requires OAuth2 client credentials (or OPENSKY_ALLOW_ANONYMOUS=true) plus OPENSKY_BBOX; set OPENSKY_CLIENT_ID/SECRET"
     };
-    let carrier_live = !cfg.aisstream.api_key.is_empty() && !cfg.features.carrier_mmsis.is_empty();
 
     let mut adapters = vec![
         adapter!(
@@ -222,13 +221,13 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
             transport::adsb
         ),
         adapter!(
-            AdapterMeta::new("gdelt", "GDELT Conflict Articles", 2, FetchClass::Live)
+            AdapterMeta::new("gdelt", "GDELT Conflict Events", 2, FetchClass::Live)
                 .provider("GDELT Project")
                 .license("GDELT terms of use (attribution)")
                 .attribution("The GDELT Project")
-                .confidence(0.65)
-                .refresh_ms(60 * MINUTE_MS)
-                .notes("DOC 2.0 headlines (60-min cadence to respect rate limits); GDELT GEO API returns 404 as of 2026-09-27, no coordinates emitted"),
+                .confidence(0.7)
+                .refresh_ms(15 * MINUTE_MS)
+                .notes("GDELT 2.0 Events 15-min export (CAMEO conflict root codes 18-20); DOC 2.0 API rate-limits VPS requests"),
             strategic::gdelt
         ),
         adapter!(
@@ -251,23 +250,13 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
             strategic::military_bases
         ),
         adapter!(
-            AdapterMeta::new(
-                "carrier-ais",
-                "Carrier Strike Groups (AIS)",
-                2,
-                if carrier_live {
-                    FetchClass::Live
-                } else {
-                    FetchClass::Disabled
-                }
-            )
-            .provider("AISStream.io (MMSI filter)")
-            .license("AISStream terms (attribution)")
-            .attribution("AISStream.io")
-            .confidence(0.6)
-            .refresh_ms(15 * MINUTE_MS)
-            .requires(&["AISSTREAM_API_KEY", "CARRIER_MMSIS"])
-            .disabled_reason("No live carrier feed without verified CARRIER_MMSIS + AISSTREAM_API_KEY; positions appear only if a hull is transmitting AIS"),
+            AdapterMeta::new("carrier-ais", "Carrier Strike Groups (AIS)", 2, FetchClass::Disabled)
+                .provider("AISStream.io (discontinued)")
+                .license("AISStream terms (attribution)")
+                .attribution("AISStream.io")
+                .confidence(0.0)
+                .refresh_ms(15 * MINUTE_MS)
+                .disabled_reason("AISStream.io permanently shut down on 2026-12-31; live vessel WebSocket feed is unavailable"),
             transport::carriers
         ),
         adapter!(
@@ -321,23 +310,13 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
             transport::opensky
         ),
         adapter!(
-            AdapterMeta::new(
-                "aisstream",
-                "Maritime Vessels (AIS)",
-                3,
-                if cfg.aisstream.api_key.is_empty() {
-                    FetchClass::Disabled
-                } else {
-                    FetchClass::Live
-                }
-            )
-            .provider("AISStream.io")
-            .license("AISStream terms (attribution)")
-            .attribution("AISStream.io")
-            .confidence(0.75)
-            .refresh_ms(15 * MINUTE_MS)
-            .requires(&["AISSTREAM_API_KEY"])
-            .disabled_reason("AISSTREAM_API_KEY not set; no vessel positions (free key at https://aisstream.io)"),
+            AdapterMeta::new("aisstream", "Maritime Vessels (AIS)", 3, FetchClass::Disabled)
+                .provider("AISStream.io (discontinued)")
+                .license("AISStream terms (attribution)")
+                .attribution("AISStream.io")
+                .confidence(0.0)
+                .refresh_ms(15 * MINUTE_MS)
+                .disabled_reason("AISStream.io permanently shut down on 2026-12-31; live vessel WebSocket feed is unavailable"),
             transport::maritime
         ),
         adapter!(

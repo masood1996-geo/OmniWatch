@@ -7,7 +7,7 @@ use crate::sources::helpers::{as_f64, value_to_string, USER_AGENT};
 use crate::sources::transport::{
     fetch_adsb_commercial_tracks, fetch_opensky_states, has_opensky_credentials, OpenSkyState,
 };
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -329,40 +329,14 @@ impl AisManager {
         self.inner.lock().expect("ais manager lock").carrier.clone()
     }
 
-    pub fn ensure_general(&self, cfg: &Config) -> Option<Arc<AisClient>> {
-        if cfg.aisstream.api_key.is_empty() {
-            return None;
-        }
-        let mut guard = self.inner.lock().expect("ais manager lock");
-        if guard.general.is_none() {
-            let bboxes = parse_bboxes(&cfg.aisstream.bbox_json).unwrap_or_else(default_ais_bboxes);
-            let client = Arc::new(AisClient::new(
-                cfg.aisstream.api_key.clone(),
-                bboxes,
-                Vec::new(),
-            ));
-            client.start();
-            guard.general = Some(client);
-        }
-        guard.general.clone()
+    pub fn ensure_general(&self, _cfg: &Config) -> Option<Arc<AisClient>> {
+        // AISStream.io permanently shut down on 2026-12-31; avoid doomed reconnect loops.
+        None
     }
 
-    pub fn ensure_carrier(&self, cfg: &Config) -> Option<Arc<AisClient>> {
-        if cfg.aisstream.api_key.is_empty() || cfg.features.carrier_mmsis.is_empty() {
-            return None;
-        }
-        let mut guard = self.inner.lock().expect("ais manager lock");
-        if guard.carrier.is_none() {
-            let bboxes = json!([[[-90.0, -180.0], [90.0, 180.0]]]);
-            let client = Arc::new(AisClient::new(
-                cfg.aisstream.api_key.clone(),
-                bboxes,
-                cfg.features.carrier_mmsis.clone(),
-            ));
-            client.start();
-            guard.carrier = Some(client);
-        }
-        guard.carrier.clone()
+    pub fn ensure_carrier(&self, _cfg: &Config) -> Option<Arc<AisClient>> {
+        // AISStream.io permanently shut down on 2026-12-31; avoid doomed reconnect loops.
+        None
     }
 
     pub fn stop_all(&self) {
@@ -648,45 +622,17 @@ impl LiveTracking {
             })
             .collect();
 
-        let vessel_status = if self.cfg.aisstream.api_key.is_empty() {
-            LiveClassStatus {
-                fetch_class: FetchClass::Disabled,
-                provider: "AISStream.io".to_string(),
-                license: "AISStream terms (free tier, attribution)".to_string(),
-                count: 0,
-                note: Some("AISSTREAM_API_KEY not configured; no vessel positions are shown. Free key: https://aisstream.io".to_string()),
-                last_success_at: None,
-                stale: false,
-            }
-        } else {
-            let connected = client.as_ref().map(|c| c.is_connected()).unwrap_or(false);
-            let last_success = if connected {
-                client.as_ref().map(|c| {
-                    let at = c.last_subscribed_at();
-                    iso(
-                        DateTime::from_timestamp_millis(if at > 0 { at } else { now_ms })
-                            .unwrap_or_else(Utc::now),
-                    )
-                })
-            } else {
-                None
-            };
-            LiveClassStatus {
-                fetch_class: FetchClass::Live,
-                provider: "AISStream.io".to_string(),
-                license: "AISStream terms (free tier, attribution)".to_string(),
-                count: positions.len(),
-                note: Some(if connected {
-                    format!(
-                        "Managed WebSocket snapshot; positions expire after {} min",
-                        (ttl / 60_000).max(1)
-                    )
-                } else {
-                    "WebSocket not connected; showing last known positions within TTL".to_string()
-                }),
-                last_success_at: last_success,
-                stale: !connected,
-            }
+        let vessel_status = LiveClassStatus {
+            fetch_class: FetchClass::Disabled,
+            provider: "AISStream.io (discontinued)".to_string(),
+            license: "AISStream terms (attribution)".to_string(),
+            count: 0,
+            note: Some(
+                "AISStream.io permanently shut down on 2026-12-31; no live vessel positions are available."
+                    .to_string(),
+            ),
+            last_success_at: None,
+            stale: false,
         };
 
         let mut tracks = aircraft_tracks;

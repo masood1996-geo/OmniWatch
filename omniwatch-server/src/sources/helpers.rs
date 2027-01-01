@@ -246,6 +246,24 @@ pub async fn get_text_with(
         .map_err(|e| anyhow!("reading {host} response failed: {}", e.without_url()))
 }
 
+pub async fn get_bytes(
+    ctx: &AdapterCtx,
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout_ms: u64,
+) -> anyhow::Result<Vec<u8>> {
+    let mut request = ctx.http.get(url);
+    for (k, v) in headers {
+        request = request.header(*k, *v);
+    }
+    let res = send(&ctx.http, request, url, timeout_ms).await?;
+    let host = host_of(url);
+    res.bytes()
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|e| anyhow!("reading {host} response failed: {}", e.without_url()))
+}
+
 pub async fn get_json(
     ctx: &AdapterCtx,
     url: &str,
