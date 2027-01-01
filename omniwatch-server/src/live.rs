@@ -5,7 +5,8 @@ use crate::config::Config;
 use crate::model::{iso, FetchClass};
 use crate::sources::helpers::{as_f64, value_to_string, USER_AGENT};
 use crate::sources::transport::{
-    fetch_adsb_commercial_tracks, fetch_opensky_states, has_opensky_credentials, OpenSkyState,
+    fetch_adsb_commercial_tracks, fetch_digitraffic_vessel_tracks, fetch_opensky_states,
+    has_opensky_credentials, OpenSkyState,
 };
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
@@ -20,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 pub const AIRCRAFT_REFRESH_MS: i64 = 15_000;
 pub const ADSB_HUB_REFRESH_MS: i64 = 30_000;
+pub const VESSEL_REFRESH_MS: i64 = 60_000;
 
 pub struct SharedClients {
     pub http: reqwest::Client,
@@ -413,6 +415,11 @@ struct LiveInner {
     last_success_at: Option<String>,
     aircraft_note: Option<String>,
     aircraft_error: bool,
+    vessel_tracks: Vec<LiveTrack>,
+    vessel_last_attempt_ms: i64,
+    vessel_last_success_at: Option<String>,
+    vessel_note: Option<String>,
+    vessel_error: bool,
 }
 
 pub struct LiveTracking {
@@ -433,6 +440,11 @@ impl LiveTracking {
                 last_success_at: None,
                 aircraft_note: None,
                 aircraft_error: false,
+                vessel_tracks: Vec::new(),
+                vessel_last_attempt_ms: 0,
+                vessel_last_success_at: None,
+                vessel_note: None,
+                vessel_error: false,
             }),
             inflight: tokio::sync::Mutex::new(()),
         })
@@ -496,60 +508,92 @@ impl LiveTracking {
             .collect()
     }
 
-    /// Refresh aircraft tracks if the 15s throttle allows it. Both successes and failures
-    /// update the attempt timestamp, preventing a failed upstream from being hammered.
+    /// Refresh aircraft and vessel tracks if their respective throttles allow it.
+    /// Both successes and failures update attempt timestamps to avoid hammering upstreams.
     pub async fn maybe_refresh(&self) {
-        if !self.aircraft_can_live() {
+        let aircraft_enabled = self.aircraft_can_live();
+        let vessels_enabled = self.cfg.features.digitraffic_ais_enabled;
+        if !aircraft_enabled && !vessels_enabled {
             return;
         }
         let refresh_ms = self.aircraft_refresh_interval_ms();
         let now_ms = Utc::now().timestamp_millis();
-        {
+        let (want_air, want_vessels) = {
             let inner = self.inner.lock().expect("live tracking lock");
-            if now_ms - inner.last_attempt_ms < refresh_ms {
-                return;
-            }
+            (
+                aircraft_enabled && now_ms - inner.last_attempt_ms >= refresh_ms,
+                vessels_enabled && now_ms - inner.vessel_last_attempt_ms >= VESSEL_REFRESH_MS,
+            )
+        };
+        if !want_air && !want_vessels {
+            return;
         }
         let _guard = self.inflight.lock().await;
         let now_ms = Utc::now().timestamp_millis();
-        {
+        let (do_air, do_vessels) = {
             let mut inner = self.inner.lock().expect("live tracking lock");
-            if now_ms - inner.last_attempt_ms < refresh_ms {
-                return;
+            let a = aircraft_enabled && now_ms - inner.last_attempt_ms >= refresh_ms;
+            let v = vessels_enabled && now_ms - inner.vessel_last_attempt_ms >= VESSEL_REFRESH_MS;
+            if a {
+                inner.last_attempt_ms = now_ms;
             }
-            inner.last_attempt_ms = now_ms;
-        }
-        let result: anyhow::Result<Vec<LiveTrack>> = if self.opensky_can_live() {
-            fetch_opensky_states(
-                &self.clients,
-                &self.cfg,
-                Some(&self.cfg.opensky.bbox),
-                self.cfg.opensky.allow_anonymous,
-                12_000,
-            )
-            .await
-            .map(|(states, _)| Self::aircraft_tracks_from_states(&states, now_ms))
-        } else {
-            fetch_adsb_commercial_tracks(&self.clients, 10_000).await
+            if v {
+                inner.vessel_last_attempt_ms = now_ms;
+            }
+            (a, v)
         };
-        let mut inner = self.inner.lock().expect("live tracking lock");
-        match result {
-            Ok(tracks) => {
-                inner.aircraft_tracks = tracks;
-                inner.last_success_at = Some(iso(Utc::now()));
-                inner.aircraft_error = false;
-                inner.aircraft_note = if self.opensky_can_live() {
-                    None
-                } else {
-                    Some(
-                        "Live commercial flights via adsb.lol (5 global hubs, 30s refresh)"
-                            .to_string(),
-                    )
-                };
+        if do_air {
+            let result: anyhow::Result<Vec<LiveTrack>> = if self.opensky_can_live() {
+                fetch_opensky_states(
+                    &self.clients,
+                    &self.cfg,
+                    Some(&self.cfg.opensky.bbox),
+                    self.cfg.opensky.allow_anonymous,
+                    12_000,
+                )
+                .await
+                .map(|(states, _)| Self::aircraft_tracks_from_states(&states, now_ms))
+            } else {
+                fetch_adsb_commercial_tracks(&self.clients, 10_000).await
+            };
+            let mut inner = self.inner.lock().expect("live tracking lock");
+            match result {
+                Ok(tracks) => {
+                    inner.aircraft_tracks = tracks;
+                    inner.last_success_at = Some(iso(Utc::now()));
+                    inner.aircraft_error = false;
+                    inner.aircraft_note = if self.opensky_can_live() {
+                        None
+                    } else {
+                        Some(
+                            "Live commercial flights via adsb.lol (5 global hubs, 30s refresh)"
+                                .to_string(),
+                        )
+                    };
+                }
+                Err(err) => {
+                    inner.aircraft_error = true;
+                    inner.aircraft_note = Some(format!("Last refresh failed: {err}"));
+                }
             }
-            Err(err) => {
-                inner.aircraft_error = true;
-                inner.aircraft_note = Some(format!("Last refresh failed: {err}"));
+        }
+        if do_vessels {
+            let result = fetch_digitraffic_vessel_tracks(&self.clients, 12_000).await;
+            let mut inner = self.inner.lock().expect("live tracking lock");
+            match result {
+                Ok(tracks) => {
+                    inner.vessel_tracks = tracks;
+                    inner.vessel_last_success_at = Some(iso(Utc::now()));
+                    inner.vessel_error = false;
+                    inner.vessel_note = Some(
+                        "Keyless live AIS via Fintraffic DigiTraffic (Baltic Sea coverage, 60s refresh); AISStream.io shut down 2026-12-31"
+                            .to_string(),
+                    );
+                }
+                Err(err) => {
+                    inner.vessel_error = true;
+                    inner.vessel_note = Some(format!("Last refresh failed: {err}"));
+                }
             }
         }
     }
@@ -592,48 +636,38 @@ impl LiveTracking {
             last_success_at: inner.last_success_at.clone(),
             stale: can_live && inner.aircraft_error,
         };
-        drop(inner);
-
-        let ttl = self.cfg.aisstream.snapshot_ttl_ms as i64;
-        let client = self.clients.ais.general();
-        let positions = client
-            .as_ref()
-            .map(|c| c.snapshot(now_ms, ttl, 500))
-            .unwrap_or_default();
-        let vessel_tracks: Vec<LiveTrack> = positions
-            .iter()
-            .map(|p| LiveTrack {
-                id: format!("vessel-{}", p.mmsi),
-                track_type: "vessel".to_string(),
-                callsign: if p.name.is_empty() {
-                    p.mmsi.clone()
-                } else {
-                    p.name.clone()
-                },
-                lat: p.lat,
-                lon: p.lon,
-                heading: if p.heading != 0.0 { p.heading } else { p.cog },
-                speed: p.sog.round(),
-                altitude: None,
-                origin: None,
-                on_ground: None,
-                timestamp: p.received_at,
-                mmsi: Some(p.mmsi.clone()),
-            })
-            .collect();
-
-        let vessel_status = LiveClassStatus {
-            fetch_class: FetchClass::Disabled,
-            provider: "AISStream.io (discontinued)".to_string(),
-            license: "AISStream terms (attribution)".to_string(),
-            count: 0,
-            note: Some(
-                "AISStream.io permanently shut down on 2026-12-31; no live vessel positions are available."
-                    .to_string(),
-            ),
-            last_success_at: None,
-            stale: false,
+        let vessel_tracks = inner.vessel_tracks.clone();
+        let vessels_enabled = self.cfg.features.digitraffic_ais_enabled;
+        let vessel_status = if vessels_enabled {
+            LiveClassStatus {
+                fetch_class: FetchClass::Live,
+                provider: "Fintraffic DigiTraffic (Baltic Sea AIS)".to_string(),
+                license: "CC BY 4.0 (Fintraffic)".to_string(),
+                count: vessel_tracks.len(),
+                note: inner.vessel_note.clone().or_else(|| {
+                    Some(
+                        "Keyless live AIS via Fintraffic DigiTraffic (Baltic Sea coverage, 60s refresh); AISStream.io shut down 2026-12-31"
+                            .to_string(),
+                    )
+                }),
+                last_success_at: inner.vessel_last_success_at.clone(),
+                stale: inner.vessel_error,
+            }
+        } else {
+            LiveClassStatus {
+                fetch_class: FetchClass::Disabled,
+                provider: "Fintraffic DigiTraffic (Baltic Sea AIS)".to_string(),
+                license: "CC BY 4.0 (Fintraffic)".to_string(),
+                count: 0,
+                note: Some(
+                    "DIGITRAFFIC_AIS_ENABLED is false; live vessels disabled (AISStream.io shut down 2026-12-31)."
+                        .to_string(),
+                ),
+                last_success_at: None,
+                stale: false,
+            }
         };
+        drop(inner);
 
         let mut tracks = aircraft_tracks;
         let aircraft = tracks.len();

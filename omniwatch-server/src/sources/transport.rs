@@ -3,12 +3,13 @@
 use super::helpers::*;
 use super::AdapterCtx;
 use crate::config::Config;
-use crate::live::SharedClients;
+use crate::live::{LiveTrack, SharedClients};
 use crate::model::{iso, Coordinates, OmniEvent, Severity};
 use anyhow::{anyhow, bail};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
 // adsb.lol (+ adsb.fi fallback)
@@ -519,6 +520,207 @@ pub async fn carriers(_ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
 }
 
 // ---------------------------------------------------------------------------
+// Fintraffic DigiTraffic Marine AIS (keyless, CC BY 4.0, Baltic Sea)
+// ---------------------------------------------------------------------------
+
+pub const DIGITRAFFIC_AIS_LOCATIONS_URL: &str = "https://meri.digitraffic.fi/api/ais/v1/locations";
+pub const DIGITRAFFIC_AIS_VESSELS_URL: &str = "https://meri.digitraffic.fi/api/ais/v1/vessels";
+const DIGITRAFFIC_USER_HEADER: (&str, &str) = ("Digitraffic-User", "OmniWatch/3.1");
+const DIGITRAFFIC_MAX_AGE_MS: i64 = 6 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone)]
+pub struct DigitrafficVessel {
+    pub mmsi: String,
+    pub name: String,
+    pub destination: Option<String>,
+    pub lat: f64,
+    pub lon: f64,
+    pub heading: f64,
+    pub sog: f64,
+    pub cog: f64,
+    pub nav_stat: Option<i64>,
+    pub timestamp_ms: i64,
+}
+
+pub fn parse_digitraffic_vessels(payload: &Value) -> HashMap<String, (String, Option<String>)> {
+    let mut map = HashMap::new();
+    for item in as_array(payload) {
+        let Some(mmsi) = item.get("mmsi").map(value_to_string).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let name = vstr(item, "name").unwrap_or("").trim().to_string();
+        let destination = vstr(item, "destination")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        if !name.is_empty() || destination.is_some() {
+            map.insert(mmsi, (name, destination));
+        }
+    }
+    map
+}
+
+pub fn parse_digitraffic_ais(
+    locations: &Value,
+    metadata: &HashMap<String, (String, Option<String>)>,
+    now_ms: i64,
+    limit: usize,
+) -> Vec<DigitrafficVessel> {
+    let mut out = Vec::new();
+    for feature in varr(locations, "features") {
+        let Some(coords) = feature
+            .get("geometry")
+            .and_then(|g| g.get("coordinates"))
+            .and_then(Value::as_array)
+            .and_then(|c| coord_from_values(c.first().and_then(as_f64), c.get(1).and_then(as_f64)))
+        else {
+            continue;
+        };
+        let props = feature.get("properties").unwrap_or(&Value::Null);
+        let mmsi = feature
+            .get("mmsi")
+            .or_else(|| props.get("mmsi"))
+            .map(value_to_string)
+            .unwrap_or_default();
+        if mmsi.is_empty() {
+            continue;
+        }
+        let ts_ms = props
+            .get("timestampExternal")
+            .and_then(as_f64)
+            .map(|v| v as i64)
+            .unwrap_or(now_ms);
+        if now_ms - ts_ms > DIGITRAFFIC_MAX_AGE_MS || ts_ms > now_ms + 300_000 {
+            continue;
+        }
+        let sog = vnum(props, "sog").unwrap_or(0.0).max(0.0);
+        let cog = vnum(props, "cog").unwrap_or(0.0);
+        let heading = match vnum(props, "heading") {
+            Some(h) if (0.0..360.0).contains(&h) => h,
+            _ => cog,
+        };
+        let (name, destination) = metadata
+            .get(&mmsi)
+            .map(|(n, d)| {
+                let label = if n.is_empty() { mmsi.clone() } else { n.clone() };
+                (label, d.clone())
+            })
+            .unwrap_or_else(|| (mmsi.clone(), None));
+        out.push(DigitrafficVessel {
+            mmsi,
+            name,
+            destination,
+            lat: coords.latitude,
+            lon: coords.longitude,
+            heading,
+            sog,
+            cog,
+            nav_stat: props.get("navStat").and_then(Value::as_i64),
+            timestamp_ms: ts_ms,
+        });
+    }
+    // Rank underway vessels and freshest timestamps first.
+    out.sort_by(|a, b| {
+        let moving_a = a.sog > 0.5;
+        let moving_b = b.sog > 0.5;
+        moving_b
+            .cmp(&moving_a)
+            .then_with(|| b.timestamp_ms.cmp(&a.timestamp_ms))
+    });
+    out.truncate(limit);
+    out
+}
+
+pub async fn fetch_digitraffic_vessels(
+    clients: &SharedClients,
+    timeout_ms: u64,
+    limit: usize,
+) -> anyhow::Result<Vec<DigitrafficVessel>> {
+    let headers = [DIGITRAFFIC_USER_HEADER, ("Accept", "application/json")];
+    let (loc_res, meta_res) = tokio::join!(
+        get_json_with(&clients.http, DIGITRAFFIC_AIS_LOCATIONS_URL, &headers, timeout_ms),
+        get_json_with(&clients.http, DIGITRAFFIC_AIS_VESSELS_URL, &headers, timeout_ms),
+    );
+    let locations = loc_res?;
+    let metadata = meta_res
+        .as_ref()
+        .map(parse_digitraffic_vessels)
+        .unwrap_or_default();
+    Ok(parse_digitraffic_ais(
+        &locations,
+        &metadata,
+        Utc::now().timestamp_millis(),
+        limit,
+    ))
+}
+
+pub async fn fetch_digitraffic_vessel_tracks(
+    clients: &SharedClients,
+    timeout_ms: u64,
+) -> anyhow::Result<Vec<LiveTrack>> {
+    let vessels = fetch_digitraffic_vessels(clients, timeout_ms, 250).await?;
+    Ok(vessels
+        .into_iter()
+        .map(|v| LiveTrack {
+            id: format!("vessel-{}", v.mmsi),
+            track_type: "vessel".to_string(),
+            callsign: v.name,
+            lat: v.lat,
+            lon: v.lon,
+            heading: v.heading,
+            speed: v.sog.round(),
+            altitude: None,
+            origin: v.destination,
+            on_ground: None,
+            timestamp: v.timestamp_ms,
+            mmsi: Some(v.mmsi),
+        })
+        .collect())
+}
+
+pub async fn digitraffic_ais(ctx: AdapterCtx) -> anyhow::Result<Vec<OmniEvent>> {
+    if !ctx.cfg.features.digitraffic_ais_enabled {
+        bail!("DIGITRAFFIC_AIS_ENABLED is false");
+    }
+    let vessels = fetch_digitraffic_vessels(&ctx.clients, 12_000, 120).await?;
+    let events = vessels
+        .into_iter()
+        .map(|v| {
+            let timestamp = DateTime::<Utc>::from_timestamp_millis(v.timestamp_ms)
+                .map(iso)
+                .unwrap_or_else(|| iso(ctx.now));
+            let title = match v.destination.as_deref() {
+                Some(dest) => format!("Vessel {} -> {dest}", v.name),
+                None => format!("Vessel {} (MMSI {})", v.name, v.mmsi),
+            };
+            OmniEvent::new(
+                format!("digitraffic-ais-{}", v.mmsi),
+                "digitraffic-ais",
+                title,
+                Severity::Minor,
+                "maritime",
+            )
+            .coords(Some(Coordinates {
+                longitude: v.lon,
+                latitude: v.lat,
+            }))
+            .source_time(Some(timestamp))
+            .meta(json!({
+                "mmsi": v.mmsi,
+                "sog": v.sog,
+                "cog": v.cog,
+                "trueHeading": v.heading,
+                "navStatus": v.nav_stat,
+                "destination": v.destination,
+                "region": "Baltic Sea",
+                "source": "Fintraffic DigiTraffic Marine AIS (CC BY 4.0)",
+            }))
+        })
+        .collect();
+    Ok(events)
+}
+
+// ---------------------------------------------------------------------------
 // Global Fishing Watch
 // ---------------------------------------------------------------------------
 
@@ -662,5 +864,44 @@ mod tests {
         assert!((coords.latitude - 61.128349).abs() < 1e-6);
         assert!((coords.longitude - (-158.851624)).abs() < 1e-6);
         assert!(events[0].title.contains("RCH230"));
+    }
+
+    #[test]
+    fn digitraffic_ais_parses_metadata_filters_stale_and_ranks_moving() {
+        let now_ms = 1_798_800_000_000i64;
+        let meta = parse_digitraffic_vessels(&json!([
+            {"mmsi": 230642000, "name": "FINNMILL", "destination": "TRAVEMUNDE"},
+            {"mmsi": 265348000, "name": "ALE", "destination": ""}
+        ]));
+        let locations = json!({
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "mmsi": 265348000,
+                    "geometry": {"type": "Point", "coordinates": [21.5, 63.1]},
+                    "properties": {"mmsi": 265348000, "sog": 0.0, "cog": 90.0, "heading": 511, "timestampExternal": now_ms - 10_000}
+                },
+                {
+                    "mmsi": 230642000,
+                    "geometry": {"type": "Point", "coordinates": [24.9, 60.1]},
+                    "properties": {"mmsi": 230642000, "sog": 18.2, "cog": 215.0, "heading": 511, "timestampExternal": now_ms - 60_000}
+                },
+                {
+                    "mmsi": 999999999,
+                    "geometry": {"type": "Point", "coordinates": [25.0, 60.0]},
+                    "properties": {"mmsi": 999999999, "sog": 10.0, "cog": 0.0, "heading": 0, "timestampExternal": now_ms - 7 * 3600 * 1000}
+                }
+            ]
+        });
+        let vessels = parse_digitraffic_ais(&locations, &meta, now_ms, 50);
+        assert_eq!(vessels.len(), 2);
+        // Moving vessel ranked first; unavailable heading (511) falls back to cog.
+        assert_eq!(vessels[0].name, "FINNMILL");
+        assert_eq!(vessels[0].destination.as_deref(), Some("TRAVEMUNDE"));
+        assert!((vessels[0].heading - 215.0).abs() < 1e-6);
+        assert!((vessels[0].lon - 24.9).abs() < 1e-6);
+        assert!((vessels[0].lat - 60.1).abs() < 1e-6);
+        assert_eq!(vessels[1].name, "ALE");
+        assert!(vessels[1].destination.is_none());
     }
 }

@@ -29,7 +29,7 @@ export const LAYER_DEFS: LayerDef[] = [
   { key: 'conflict', label: 'Conflict Events', icon: ShieldAlert, color: '#ef4444', types: ['conflict'], sources: ['gdelt'] },
   { key: 'ukraine', label: 'Ukraine Frontline', icon: ShieldAlert, color: '#fbbf24', types: ['conflict'], sources: ['deepstate'] },
   { key: 'carriers', label: 'Carrier Strike Groups (AIS)', icon: Anchor, color: '#1d4ed8', types: ['maritime'], sources: ['carrier-ais'] },
-  { key: 'maritime', label: 'Maritime Vessels', icon: Ship, color: '#06b6d4', types: ['maritime'], sources: ['aisstream'] },
+  { key: 'maritime', label: 'Maritime Vessels', icon: Ship, color: '#06b6d4', types: ['maritime'], sources: ['digitraffic-ais', 'aisstream'] },
   { key: 'fishing', label: 'Fishing Activity (GFW)', icon: Fish, color: '#0891b2', types: ['maritime'], sources: ['gfw'] },
   { key: 'flight', label: 'Commercial Flights', icon: Plane, color: '#60a5fa', types: ['flight'] },
   { key: 'satellite', label: 'Military Satellites', icon: Satellite, color: '#818cf8', types: ['satellite'] },

@@ -61,6 +61,7 @@ pub struct FeaturesConfig {
     pub carrier_mmsis: Vec<String>,
     pub kiwisdr_url: String,
     pub adsb_live_enabled: bool,
+    pub digitraffic_ais_enabled: bool,
 }
 
 impl Default for FeaturesConfig {
@@ -70,6 +71,7 @@ impl Default for FeaturesConfig {
             carrier_mmsis: Vec::new(),
             kiwisdr_url: "http://rx.linkfanel.net/kiwisdr_com.js".to_string(),
             adsb_live_enabled: true,
+            digitraffic_ais_enabled: true,
         }
     }
 }
@@ -321,6 +323,7 @@ impl Config {
                 kiwisdr_url: opt_text(get("KIWISDR_URL"))
                     .unwrap_or_else(|| "http://rx.linkfanel.net/kiwisdr_com.js".to_string()),
                 adsb_live_enabled: truthy(get("ADSB_LIVE_ENABLED"), true),
+                digitraffic_ais_enabled: truthy(get("DIGITRAFFIC_AIS_ENABLED"), true),
             },
             adapter_timeout_ms: number(get("ADAPTER_TIMEOUT_MS"), 60_000, 1_000, 300_000),
             hsts: truthy(get("HSTS"), false),
@@ -365,6 +368,7 @@ impl Config {
         map.insert("HISTORY_DB_PATH", ":memory:");
         map.insert("LLM_CORRELATION_ENABLED", "false");
         map.insert("ADSB_LIVE_ENABLED", "false");
+        map.insert("DIGITRAFFIC_AIS_ENABLED", "false");
         Self::from_env(|k| map.get(k).map(|v| (*v).to_string()))
     }
 }

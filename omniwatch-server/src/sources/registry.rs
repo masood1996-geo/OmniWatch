@@ -1,4 +1,4 @@
-//! The 49-adapter registry. Metadata mirrors the TypeScript implementation; the final
+//! The 50-adapter registry. Metadata mirrors the TypeScript implementation; the final
 //! pass derives missing keys and disabled reasons from *this* config (never `process.env`).
 
 use super::health::HealthTracker;
@@ -47,7 +47,7 @@ pub fn data_policy(id: &str) -> (DataKind, Option<u64>) {
     use DataKind::*;
     match id {
         // Moving positions: a position older than a few hours is not a position.
-        "adsb" | "carrier-ais" | "opensky" | "aisstream" | "amtrak" | "digitraffic" => {
+        "adsb" | "carrier-ais" | "opensky" | "aisstream" | "digitraffic-ais" | "amtrak" | "digitraffic" => {
             (Track, Some(6 * HOUR_MS))
         }
         "celestrak" => (Track, None),
@@ -310,7 +310,7 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
             transport::opensky
         ),
         adapter!(
-            AdapterMeta::new("aisstream", "Maritime Vessels (AIS)", 3, FetchClass::Disabled)
+            AdapterMeta::new("aisstream", "Maritime Vessels (AISStream)", 3, FetchClass::Disabled)
                 .provider("AISStream.io (discontinued)")
                 .license("AISStream terms (attribution)")
                 .attribution("AISStream.io")
@@ -318,6 +318,26 @@ pub fn build_registry(cfg: &Arc<Config>) -> Vec<Adapter> {
                 .refresh_ms(15 * MINUTE_MS)
                 .disabled_reason("AISStream.io permanently shut down on 2026-12-31; live vessel WebSocket feed is unavailable"),
             transport::maritime
+        ),
+        adapter!(
+            AdapterMeta::new(
+                "digitraffic-ais",
+                "Maritime Vessels (Baltic AIS)",
+                3,
+                if cfg.features.digitraffic_ais_enabled {
+                    FetchClass::Live
+                } else {
+                    FetchClass::Disabled
+                }
+            )
+            .provider("Fintraffic DigiTraffic (Baltic Sea AIS)")
+            .license("CC BY 4.0 (Fintraffic)")
+            .attribution("Fintraffic / DigiTraffic Marine AIS")
+            .confidence(0.9)
+            .refresh_ms(15 * MINUTE_MS)
+            .notes("Keyless live vessel positions covering the Baltic Sea (Finland and adjacent waters)")
+            .disabled_reason("DIGITRAFFIC_AIS_ENABLED is false"),
+            transport::digitraffic_ais
         ),
         adapter!(
             AdapterMeta::new(
@@ -763,13 +783,13 @@ mod tests {
     }
 
     #[test]
-    fn registry_has_49_adapters_with_unique_ids() {
+    fn registry_has_50_adapters_with_unique_ids() {
         let adapters = build_registry(&base_cfg());
-        assert_eq!(adapters.len(), 49);
+        assert_eq!(adapters.len(), 50);
         let mut ids: Vec<_> = adapters.iter().map(|a| a.meta.id.clone()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 49);
+        assert_eq!(ids.len(), 50);
     }
 
     #[test]
